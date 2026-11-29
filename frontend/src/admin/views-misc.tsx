@@ -9,6 +9,7 @@ import { useShop } from "@/lib/store";
 import { AuditTab, Switch } from "@/app/admin/v3tabs";
 import { apiAnalyticsReport, apiListWalkInStreaks, apiResolveWalkInStreak, type AnalyticsReport, type WalkInStreakClaim } from "@/lib/api";
 import { Ic } from "./icons";
+import { WebsiteNoticeSettings } from "./website-notice-settings";
 import { Bars, DataTable, EmptyState, Field, GhostBtn, Pill, PrimaryBtn, StatCard, downloadCSV, inputCls, useDelayedReady, type Col } from "./ui";
 
 /* ══ CUSTOMERS ══ */
@@ -206,7 +207,7 @@ export function AdminStaffView() {
 
 /* ══ SETTINGS ══ */
 export function SettingsView({ mode }: { mode: "general" | "restaurant" }) {
-  const { settings, saveSettings, toast, logAudit, adminItems } = useShop();
+  const { settings, saveSettings, toast, logAudit, adminItems, staffRole } = useShop();
   const { dayName } = useLang();
   const [s, setS] = useState(settings);
   const [dirty, setDirty] = useState(false);
@@ -261,6 +262,7 @@ export function SettingsView({ mode }: { mode: "general" | "restaurant" }) {
             if (ok) logAudit("restaurant info / announcement updated");
           }}>{saving ? "Saving…" : "Save"}</PrimaryBtn>
         </div>
+        {(staffRole === "owner" || staffRole === "manager") && <WebsiteNoticeSettings />}
       </div>
     );
 
