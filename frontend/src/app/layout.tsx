@@ -7,6 +7,7 @@ import Header from "@/components/Header";
 import Footer from "@/components/Footer";
 import CartDrawer from "@/components/CartDrawer";
 import LoginGate from "@/components/LoginGate";
+import { WebsiteNoticePopup } from "@/components/WebsiteNotice";
 import { FixedBackgroundGate, MobileCTA, PageFade, Splash, Toasts } from "@/components/chrome";
 import { LangProvider } from "@/lib/i18n";
 import { ShopProvider } from "@/lib/store";
@@ -59,6 +60,7 @@ export default function RootLayout({
             <Footer />
             <CartDrawer />
             <LoginGate />
+            <WebsiteNoticePopup />
             <MobileCTA />
             <Toasts />
           </ShopProvider>

@@ -18,6 +18,7 @@ import {
   type Role, type TokenPayload,
 } from "./auth";
 import { effectiveItems, loadSettings, orderStatus, priceCart, priceLines, includedVat, round2, validateOrder } from "./logic";
+import { publicWebsiteNotice, readWebsiteNotice, saveWebsiteNotice, websiteNoticeSaveSchema } from "./website-notice";
 import { applyPaidOrder, pendingWalkInClaim, qualifiesForStreakStamp, streakFreeAmount } from "./streak";
 import { openInfo, slotsFor } from "./lib/hours";
 import { checkoutFingerprint } from "./checkout-attempt";
@@ -121,7 +122,7 @@ app.use((req, res, next) => {
     return next();
   }
   res.setHeader("Cache-Control", "no-store");
-  if (req.method === "GET" && req.path === "/api/health") return next();
+  if (req.method === "GET" && ["/api/health", "/api/settings/website-notice"].includes(req.path)) return next();
   res.locals.csrfToken = ensureCsrfCookie(res, req);
   return readAuth(req, res, next);
 });
@@ -239,6 +240,10 @@ app.get("/api/items/:id", wrap(async (req, res) => {
     const staff = auth?.scope === "staff" && await staffById(auth.sub);
     ok(res, staff ? publicSettings : { ...publicSettings, offers: publicSettings.offers.filter((o) => o.active && !o.code) });
   }));
+
+app.get("/api/settings/website-notice", wrap(async (_req, res) => {
+  ok(res, publicWebsiteNotice(await readWebsiteNotice()));
+}));
 
   app.get("/api/translations", wrap(async (_req, res) => {
     const { data, error } = await supabaseDb.from("translation_strings").select("key, value_en, value_fi").limit(10000);
@@ -1200,6 +1205,19 @@ app.patch("/api/items/reorder", requireStaff("manager"), wrap(async (req, res) =
     if (error) throw error;
   }
   const staff = authStaff(req); logActivity(staff.username, staff.role, `items reordered in ${b.cat}`); ok(res, { ok: true });
+}));
+
+app.get("/api/admin/settings/website-notice", requireStaff("manager"), wrap(async (_req, res) => {
+  ok(res, await readWebsiteNotice());
+}));
+
+app.put("/api/admin/settings/website-notice", requireStaff("manager"), wrap(async (req, res) => {
+  const { saved, changed } = await saveWebsiteNotice(websiteNoticeSaveSchema.parse(req.body));
+  if (changed) {
+    const staff = authStaff(req);
+    logActivity(staff.username, staff.role, saved.enabled ? "website notice saved (enabled)" : "website notice saved (disabled)");
+  }
+  ok(res, saved);
 }));
 
 app.put("/api/settings", requireStaff("manager"), wrap(async (req, res) => {

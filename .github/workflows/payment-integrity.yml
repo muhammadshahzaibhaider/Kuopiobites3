@@ -96,3 +96,6 @@ jobs:
       - name: Browser checkout return and kitchen workflows
         working-directory: frontend
         run: node --experimental-strip-types scripts/test-order-workflows.mjs
+      - name: Browser website notice workflows
+        working-directory: frontend
+        run: node --experimental-strip-types scripts/test-website-notice.mjs

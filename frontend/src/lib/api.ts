@@ -12,6 +12,19 @@ import type {
 
 /* ── bootstrap / public reads ──────────────────────────────────────────── */
 export const fetchSettings = (staff = false) => api<Settings>("/api/settings", { staff });
+export type WebsiteNotice = { version: string; title: string; message: string };
+export type WebsiteNoticeDraft = Omit<WebsiteNotice, "version"> & {
+  version: string | null;
+  enabled: boolean;
+  startsAt: string | null;
+  endsAt: string | null;
+};
+export const fetchWebsiteNotice = () =>
+  api<{ notice: WebsiteNotice | null; nextChangeInMs: number | null }>("/api/settings/website-notice", { timeoutMs: 5000 });
+export const fetchAdminWebsiteNotice = () =>
+  api<WebsiteNoticeDraft | null>("/api/admin/settings/website-notice", { staff: true });
+export const saveAdminWebsiteNotice = (notice: WebsiteNoticeDraft) =>
+  api<WebsiteNoticeDraft>("/api/admin/settings/website-notice", { method: "PUT", body: notice, staff: true });
 export const fetchItems = () => api<MenuItem[]>("/api/items");
 export const fetchCategories = () => api<Category[]>("/api/categories");
 export const fetchTranslations = () => api<Record<string, Record<string, string>>>("/api/translations");

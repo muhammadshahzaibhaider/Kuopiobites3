@@ -67,6 +67,23 @@ before(() => {
    assert.equal(query("select has_function_privilege("+quote(role)+",'public.set_delivery_enabled(boolean)','EXECUTE')"),"f");
    assert.equal(query("select has_function_privilege("+quote(role)+",'public.apply_settings_changes_checked(jsonb,timestamptz)','EXECUTE')"),"f");
  }
+ // Verify the notice migration against the full schema before rebuilding the payment fixture.
+ const shopBeforeNotice = query("select to_jsonb(s) from public.shop_settings s where id");
+ const noticeVersion = "b5cc9c49-2a3b-437b-bd09-142cf9e98a15";
+ assert.equal(query("select count(*) from public.website_notice"), "0");
+ const noticeWrite = "insert into public.website_notice(version,configuration) values (" +
+   quote(noticeVersion) + "," + quote({ title: "Fixture notice" }) + "::jsonb)";
+ query("set role service_role; " + noticeWrite);
+ assert.throws(() => query("set role service_role; " + noticeWrite), /duplicate key/);
+ for (const role of ["anon", "authenticated"]) {
+   for (const privilege of ["SELECT", "INSERT", "UPDATE", "DELETE"]) {
+     assert.equal(query(`select has_table_privilege('${role}', 'public.website_notice', '${privilege}')`), "f");
+   }
+ }
+ assert.equal(query("set role service_role; update public.website_notice set configuration='{}' where id and version=gen_random_uuid() returning version"), "");
+ assert.equal(query("set role service_role; update public.website_notice set configuration='{}' where id and version=" +
+   quote(noticeVersion) + " returning version"), noticeVersion);
+ assert.equal(query("select to_jsonb(s) from public.shop_settings s where id"), shopBeforeNotice);
  // Minimal payment-specific fixture tests historical upgrade/backfill and fault injection separately.
  query(readFileSync(new URL("./fixtures/stripe-checkout-schema.sql",import.meta.url),"utf8"));
  const base=readFileSync(new URL("../../supabase/migrations/20261005000000_kuopio_bites_schema.sql",import.meta.url),"utf8");
