@@ -7,6 +7,7 @@ import { useLang } from "@/lib/i18n";
 
 const customerPages = new Set(["/", "/menu", "/about", "/dining", "/reservations", "/favorites"]);
 const seenInMemory = new Set<string>();
+const refreshInterval = 60_000;
 const maxTimeout = 2_147_483_647;
 const tabHidden = () => document.visibilityState === "hidden";
 
@@ -58,19 +59,26 @@ export function WebsiteNoticePopup() {
     let disposed = false;
     let inFlight = false;
     let currentVersion: string | undefined;
-    let timer: ReturnType<typeof setTimeout>;
+    let refreshTimer: ReturnType<typeof setTimeout>;
+    let expiryTimer: ReturnType<typeof setTimeout>;
+    let expiresAt: number | undefined;
     const hide = () => {
+      clearTimeout(expiryTimer);
+      expiresAt = undefined;
       currentVersion = undefined;
       setVisible(null);
     };
     const refresh = async () => {
-      if (disposed || inFlight || tabHidden()) return;
+      if (disposed || tabHidden()) return;
+      if (expiresAt !== undefined && Date.now() >= expiresAt) hide();
+      if (inFlight) return;
       inFlight = true;
       const requestedAt = performance.now();
       try {
         const { notice, nextChangeInMs } = await fetchWebsiteNotice();
         if (disposed || tabHidden()) return;
-        clearTimeout(timer);
+        clearTimeout(refreshTimer);
+        clearTimeout(expiryTimer);
         // Subtract elapsed time from an expiry so a slow response cannot show
         // a notice that may already have expired.
         const remaining = nextChangeInMs === null ? null
@@ -82,14 +90,22 @@ export function WebsiteNoticePopup() {
           setVisible(firstShowing(notice.version) ? notice : null);
         }
 
-        if (remaining !== null && remaining > 0) {
-          timer = setTimeout(() => {
-            if (notice && remaining <= maxTimeout) hide();
-            void refresh();
-          }, Math.min(remaining, maxTimeout));
+        const delay = remaining !== null && remaining > 0
+          ? Math.min(remaining, refreshInterval) : refreshInterval;
+        // Keep expiration independent of network requests, including an in-flight refresh.
+        if (notice && remaining !== null && remaining > 0) {
+          expiresAt = Date.now() + remaining;
+          if (remaining <= maxTimeout) expiryTimer = setTimeout(hide, remaining);
+        } else {
+          expiresAt = undefined;
         }
+        refreshTimer = setTimeout(refresh, delay);
       } catch {
-        if (!disposed) hide();
+        if (!disposed) {
+          clearTimeout(refreshTimer);
+          hide();
+          refreshTimer = setTimeout(refresh, refreshInterval);
+        }
       } finally {
         inFlight = false;
       }
@@ -100,7 +116,8 @@ export function WebsiteNoticePopup() {
     window.addEventListener("focus", refresh);
     return () => {
       disposed = true;
-      clearTimeout(timer);
+      clearTimeout(refreshTimer);
+      clearTimeout(expiryTimer);
       document.removeEventListener("visibilitychange", refresh);
       window.removeEventListener("focus", refresh);
     };

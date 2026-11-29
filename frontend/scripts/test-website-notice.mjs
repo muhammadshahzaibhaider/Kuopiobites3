@@ -17,7 +17,7 @@ let saved = null, writes = 0, publicReads = 0, outage = false, role = "owner", s
 let browser;
 const pageErrors = [];
 
-async function fixturePage(viewport = { width: 1280, height: 900 }) {
+async function fixturePage(viewport = { width: 1280, height: 900 }, noticeResponse) {
   const context = await browser.newContext({ viewport, reducedMotion: "reduce", timezoneId: "Asia/Karachi" });
   await context.route("**/*", async (route) => {
     const request = route.request();
@@ -47,6 +47,7 @@ async function fixturePage(viewport = { width: 1280, height: 900 }) {
         return send(saved);
       case publicUrl: {
         publicReads++;
+        if (noticeResponse) return noticeResponse(send);
         if (outage) return route.fulfill({ status: 503, json: { error: "settings.loadFailed" } });
         const now = Date.now();
         if (schedule) {
@@ -148,6 +149,7 @@ try {
   console.log("PASS: scrollable plain-text notice at mobile, tablet and desktop sizes, dismissal and session persistence");
 
   const customer = await fixturePage();
+  await customer.clock.install();
   await visitWithNoticeRead(customer);
   await popup(customer, title).waitFor();
   saved = { ...saved, title: "New notice version", version: "fixture-next" };
@@ -155,12 +157,21 @@ try {
   await customer.evaluate(() => window.dispatchEvent(new Event("focus")));
   await focusRead;
   await popup(customer, "New notice version").waitFor();
+  saved = { ...saved, enabled: false, version: "fixture-disabled" };
+  await customer.clock.fastForward(61_000);
+  await popup(customer, "New notice version").waitFor({ state: "detached" });
+  saved = { ...saved, title: "Republished notice", enabled: true, version: "fixture-republished" };
+  const refreshRead = customer.waitForResponse((response) => new URL(response.url()).pathname === publicUrl);
+  await customer.clock.fastForward(61_000);
+  await refreshRead;
+  await popup(customer, "Republished notice").waitFor();
+  console.log("PASS: manual disable and republish refresh in an already-open tab without focus");
   for (const path of ["/order", "/track", "/login", "/admin"]) {
     const before = publicReads;
     await customer.goto(origin + path);
     await customer.waitForLoadState("networkidle");
     assert.equal(publicReads, before, path);
-    assert.equal(await popup(customer, "New notice version").count(), 0);
+    assert.equal(await popup(customer, "Republished notice").count(), 0);
   }
   await customer.context().close();
   console.log("PASS: published edits show once as a new version, checkout and payment return never request the notice");
@@ -176,15 +187,38 @@ try {
   schedule = undefined;
   console.log("PASS: scheduled notice appears and expires while the page stays open");
 
+  const heldResponse = Promise.withResolvers();
+  let reads = 0;
+  const noticeResponse = async (send) => {
+    if (++reads === 1) {
+      const { version, title, message } = saved;
+      return send({ notice: { version, title, message }, nextChangeInMs: 61_000 });
+    }
+    await heldResponse.promise;
+    return send({ notice: null, nextChangeInMs: null });
+  };
+  const slow = await fixturePage(undefined, noticeResponse);
+  await slow.clock.install();
+  await visitWithNoticeRead(slow, "/about");
+  const expiring = popup(slow, saved.title);
+  await expiring.waitFor();
+  const refreshRequest = slow.waitForRequest((request) => new URL(request.url()).pathname === publicUrl);
+  await slow.clock.fastForward(60_000);
+  await refreshRequest;
+  await slow.clock.fastForward(1_100);
+  await expiring.waitFor({ state: "detached" });
+  heldResponse.resolve();
+  await slow.context().close();
+  console.log("PASS: a notice expires on schedule while a refresh request is pending");
+
   outage = true;
   const offlineNotice = await fixturePage();
   await visitWithNoticeRead(offlineNotice, "/menu");
   await offlineNotice.locator("main h1").first().waitFor();
   assert.equal(await popup(offlineNotice, saved.title).count(), 0);
   await offlineNotice.context().close();
-  // The homepage emits React #418 on the unchanged main build (88591cc).
-  const baselineHomeError = /^\/ Minified React error #418; /;
-  assert.deepEqual(pageErrors.filter((error) => !baselineHomeError.test(error)), []);
+  assert.deepEqual(pageErrors, []);
+  console.log("PASS: homepage hydrates with reduced motion enabled");
   console.log("PASS: a notice API outage leaves the website usable");
 } catch (error) {
   console.error(error);

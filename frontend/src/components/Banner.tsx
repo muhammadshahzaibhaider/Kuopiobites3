@@ -1,7 +1,17 @@
 "use client";
-import { motion, useReducedMotion } from "framer-motion";
+import { motion } from "framer-motion";
+import { useSyncExternalStore } from "react";
 import Image from "next/image";
 import { useLang } from "@/lib/i18n";
+
+const reducedMotionQuery = "(prefers-reduced-motion: reduce)";
+const prefersReducedMotion = () => window.matchMedia(reducedMotionQuery).matches;
+const serverReducedMotion = () => false;
+function subscribeToReducedMotion(onChange: () => void) {
+  const query = window.matchMedia(reducedMotionQuery);
+  query.addEventListener("change", onChange);
+  return () => query.removeEventListener("change", onChange);
+}
 
 /**
  * Full-width brand banner (wordmark artwork) with percentage-positioned
@@ -10,7 +20,8 @@ import { useLang } from "@/lib/i18n";
  * only — no layout shift.
  */
 export default function Banner() {
-  const reduce = useReducedMotion();
+  // The server and the initial client render must pick the same markup.
+  const reduce = useSyncExternalStore(subscribeToReducedMotion, prefersReducedMotion, serverReducedMotion);
   const { t } = useLang();
 
   const img = (clip?: string) => (
