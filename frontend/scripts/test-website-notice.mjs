@@ -1,5 +1,6 @@
 /** Browser checks against the production build and a local API fixture. */
 import assert from "node:assert/strict";
+import { join } from "node:path";
 import { createServer } from "node:http";
 import next from "next";
 import { chromium } from "playwright";
@@ -55,7 +56,7 @@ async function fixturePage(viewport = { width: 1280, height: 900 }, noticeRespon
           schedule.end ??= schedule.start + 1_900;
         }
         const notice = saved?.enabled && (!schedule || (now >= schedule.start && now < schedule.end))
-          ? { version: saved.version, title: saved.title, message: saved.message } : null;
+          ? { version: saved.version, title: saved.title, message: saved.message, artwork: saved.artwork } : null;
         const nextChangeInMs = schedule
           ? (now < schedule.start ? schedule.start - now : now < schedule.end ? schedule.end - now : null)
           : null;
@@ -76,6 +77,7 @@ async function openRestaurantInfo(page) {
   await nav.hover();
   await nav.getByRole("button", { name: "Settings", exact: true }).click();
   await nav.getByRole("button", { name: "Restaurant Info" }).click();
+  await page.mouse.move(600, 100);
 }
 
 function visitWithNoticeRead(page, path = "/") {
@@ -137,6 +139,8 @@ try {
     await card.waitFor();
     const bounds = await card.boundingBox();
     assert.ok(bounds.x >= 0 && bounds.y >= 0 && bounds.x + bounds.width <= viewport.width && bounds.y + bounds.height <= viewport.height);
+    assert.ok(Math.abs(bounds.x + bounds.width / 2 - viewport.width / 2) <= 1);
+    assert.ok(Math.abs(bounds.y + bounds.height / 2 - viewport.height / 2) <= 1);
     assert.equal(await card.locator("b").count(), 0);
     assert.equal(await card.locator("p").textContent(), message);
     assert.equal(await card.evaluate((element) => element.scrollWidth <= element.clientWidth), true);
@@ -147,6 +151,33 @@ try {
     await page.context().close();
   }
   console.log("PASS: scrollable plain-text notice at mobile, tablet and desktop sizes, dismissal and session persistence");
+
+  const returning = await fixturePage();
+  const header = returning.locator("header").first();
+  const returnHome = header.getByRole("link", { name: "Kuopio Bites home" });
+  const goToOrder = header.locator('a[href="/order"]').first();
+  await returning.addInitScript(({ version, expectedOrigin }) => {
+    if (location.origin === expectedOrigin) sessionStorage.setItem("kb_website_notice:" + version, "1");
+  }, { version: saved.version, expectedOrigin: origin });
+  await visitWithNoticeRead(returning);
+  const returningNotice = popup(returning, title);
+  await returningNotice.waitFor();
+  await goToOrder.click();
+  await returning.waitForURL("**/order");
+  await returningNotice.waitFor({ state: "detached" });
+  await returnHome.click();
+  await returning.waitForURL(origin + "/");
+  await returningNotice.waitFor();
+  await returningNotice.getByRole("button", { name: /Dismiss website notice|Sulje ilmoitus/ }).click();
+  await returningNotice.waitFor({ state: "detached" });
+  await goToOrder.click();
+  await returning.waitForURL("**/order");
+  await returnHome.click();
+  await returning.waitForURL(origin + "/");
+  await returning.waitForLoadState("networkidle");
+  assert.equal(await returningNotice.count(), 0);
+  await returning.context().close();
+  console.log("PASS: returning home restores an active notice until the customer explicitly dismisses it");
 
   const customer = await fixturePage();
   await customer.clock.install();
@@ -210,6 +241,76 @@ try {
   heldResponse.resolve();
   await slow.context().close();
   console.log("PASS: a notice expires on schedule while a refresh request is pending");
+
+  const posterAdmin = await fixturePage();
+  await openRestaurantInfo(posterAdmin);
+  const posterSettings = posterAdmin.getByRole("region", { name: "Website Notice" });
+  await posterSettings.getByRole("checkbox", { name: "Use the Weeks 49 & 50 poster" }).check();
+  await posterSettings.getByRole("button", { name: "Preview notice" }).click();
+  const posterTitle = "Temporary Opening Hours / Tilapäiset aukioloajat";
+  await popup(posterAdmin, posterTitle).locator("img").waitFor();
+  await posterSettings.getByRole("button", { name: "Save notice" }).click();
+  await posterSettings.getByText("Website notice saved.").waitFor();
+  assert.equal(saved.artwork, "weeks-49-50");
+  await posterAdmin.context().close();
+
+  const screenshotDirectory = process.env.NOTICE_SCREENSHOT_DIRECTORY;
+  for (const viewport of [
+    { width: 320, height: 460 }, { width: 390, height: 844 },
+    { width: 768, height: 1024 }, { width: 1440, height: 900 },
+  ]) {
+    const page = await fixturePage(viewport);
+    await visitWithNoticeRead(page);
+    const card = popup(page, posterTitle);
+    const image = card.locator('img[src*="weeks-49-50"]');
+    await image.waitFor();
+    assert.deepEqual(await image.evaluate((element) => element.decode().then(() =>
+      [element.naturalWidth, element.naturalHeight])), [900, 895]);
+    const outer = await card.boundingBox();
+    const artwork = await image.boundingBox();
+    const close = card.getByRole("button", { name: /Dismiss website notice|Sulje ilmoitus/ });
+    const closeBox = await close.boundingBox();
+    assert.ok(Math.abs(outer.x + outer.width / 2 - viewport.width / 2) <= 1);
+    assert.ok(Math.abs(outer.y + outer.height / 2 - viewport.height / 2) <= 1);
+    assert.ok(outer.width <= Math.min(540, viewport.width * 0.88) + 1);
+    assert.ok(Math.abs(artwork.height - artwork.width * 895 / 900) <= 1);
+    assert.ok(closeBox.y + closeBox.height <= artwork.y);
+    const scrollArea = card.getByRole("region", { name: posterTitle });
+    assert.equal(await scrollArea.evaluate((element) => element.scrollWidth <= element.clientWidth), true);
+    if (viewport.width < 640) {
+      const hours = card.getByText("3:00 PM – 12:00 AM", { exact: true });
+      const finnish = card.getByText("klo 15:00 – 00:00", { exact: true });
+      await finnish.scrollIntoViewIfNeeded();
+      assert.ok(await hours.evaluate((element) => parseFloat(getComputedStyle(element).fontSize)) >= 16);
+      await scrollArea.evaluate((element) => { element.scrollTop = 0; });
+    }
+    if (screenshotDirectory && (viewport.width === 390 || viewport.width === 1440)) {
+      await page.waitForLoadState("networkidle");
+      await page.screenshot({ path: join(screenshotDirectory, viewport.width === 390
+        ? "Kuopio_Notice_Mobile.png" : "Kuopio_Notice_Desktop.png") });
+    }
+    if (viewport.width === 1440) {
+      const header = page.locator("header").first();
+      const menu = header.locator('a[href="/menu"]').first();
+      const home = header.getByRole("link", { name: "Kuopio Bites home" });
+      await menu.click();
+      await page.waitForURL("**/menu");
+      await card.waitFor({ state: "detached" });
+      await home.click();
+      await page.waitForURL(origin + "/");
+      await card.waitFor();
+      await close.click();
+      await card.waitFor({ state: "detached" });
+      await menu.click();
+      await home.click();
+      await page.waitForURL(origin + "/");
+      assert.equal(await card.count(), 0);
+      await Promise.all([page.waitForResponse((response) => new URL(response.url()).pathname === publicUrl), page.reload()]);
+      assert.equal(await card.count(), 0);
+    }
+    await page.context().close();
+  }
+  console.log("PASS: real poster centered and uncropped at 320, 390, 768 and 1440 px, with readable mobile text and Home → Menu → Home dismissal");
 
   outage = true;
   const offlineNotice = await fixturePage();

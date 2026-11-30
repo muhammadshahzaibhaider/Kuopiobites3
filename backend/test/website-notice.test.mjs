@@ -202,3 +202,21 @@ test("only returns active notice content over HTTP and keeps a read outage off o
     readFailure = false;
   }
 });
+
+test("saves an approved poster, exposes it only when active, and versions its removal", async () => {
+  const current = (await request({ admin: true, role: "manager" })).data;
+  const fields = { ...sample, version: current.version };
+  assert.equal((await save({ ...fields, artwork: "unapproved-poster" })).status, 400);
+  const draft = (await save({ ...fields, enabled: false, artwork: "weeks-49-50" })).data;
+  assert.equal(draft.artwork, "weeks-49-50");
+  assert.deepEqual((await request()).data, hidden);
+
+  const published = (await save({ ...draft, enabled: true })).data;
+  assert.equal((await request()).data.notice.artwork, "weeks-49-50");
+  assert.equal((await save(published)).data.version, published.version);
+
+  const { artwork, ...plain } = published;
+  const removed = (await save(plain)).data;
+  assert.notEqual(removed.version, published.version);
+  assert.equal((await request()).data.notice.artwork, undefined);
+});

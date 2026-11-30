@@ -29,6 +29,7 @@ const noticeSchema = z.strictObject({
   title: z.string().trim().max(100),
   message: z.string().trim().max(1000),
   enabled: z.boolean(),
+  artwork: z.literal("weeks-49-50").optional(),
   startsAt: localMinute.nullable().default(null),
   endsAt: localMinute.nullable().default(null),
 });
@@ -50,7 +51,7 @@ export function publicWebsiteNotice(saved: SavedNotice | null, now = Date.now())
   if (end !== null && now >= end) return hidden;
   if (start !== null && now < start) return { ...hidden, nextChangeInMs: start - now };
   return {
-    notice: { version: saved.version, title: saved.title, message: saved.message },
+    notice: { version: saved.version, title: saved.title, message: saved.message, ...(saved.artwork ? { artwork: saved.artwork } : {}) },
     nextChangeInMs: end === null ? null : end - now,
   };
 }
@@ -69,7 +70,7 @@ export async function saveWebsiteNotice({ version: expected, ...notice }: z.infe
   schedule(notice);
   const current = await readWebsiteNotice();
   if ((current?.version ?? null) !== expected) throw new Error("settings.concurrentUpdate");
-  if (current && Object.entries(notice).every(([key, value]) => current[key as keyof Notice] === value)) {
+  if (current && current.artwork === notice.artwork && Object.entries(notice).every(([key, value]) => current[key as keyof Notice] === value)) {
     return { saved: current, changed: false };
   }
 
