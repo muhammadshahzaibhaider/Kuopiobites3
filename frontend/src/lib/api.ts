@@ -12,7 +12,7 @@ import type {
 
 /* ── bootstrap / public reads ──────────────────────────────────────────── */
 export const fetchSettings = (staff = false) => api<Settings>("/api/settings", { staff });
-export type WebsiteNotice = { version: string; title: string; message: string };
+export type WebsiteNotice = { version: string; title: string; message: string; artwork?: "weeks-49-50" };
 export type WebsiteNoticeDraft = Omit<WebsiteNotice, "version"> & {
   version: string | null;
   enabled: boolean;

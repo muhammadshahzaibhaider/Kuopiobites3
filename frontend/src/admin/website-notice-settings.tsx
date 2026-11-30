@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { WebsiteNoticeCard } from "@/components/WebsiteNotice";
+import { WebsiteNoticeCard, weeks49And50Notice, weeks49And50Message } from "@/components/WebsiteNotice";
 import { fetchAdminWebsiteNotice, saveAdminWebsiteNotice, type WebsiteNoticeDraft } from "@/lib/api";
 import { Field, GhostBtn, PrimaryBtn, inputCls } from "./ui";
 
@@ -74,14 +74,26 @@ export function WebsiteNoticeSettings() {
                 className="h-4 w-4 accent-cherry" />
               Enable notice
             </label>
-            <Field label="Notice title">
-              <input className={inputCls} value={draft.title} maxLength={100}
-                onChange={(event) => edit({ title: event.target.value })} />
-            </Field>
-            <Field label="Notice message">
-              <textarea className={inputCls + " py-2"} rows={3} value={draft.message} maxLength={1000}
-                onChange={(event) => edit({ message: event.target.value })} />
-            </Field>
+            <label className="flex items-center gap-2 text-xs font-bold text-cherry/70">
+              <input type="checkbox" checked={draft.artwork === weeks49And50Notice.artwork}
+                onChange={(event) => edit(event.target.checked
+                  ? { artwork: weeks49And50Notice.artwork, title: weeks49And50Notice.title, message: weeks49And50Message }
+                  : { artwork: undefined })}
+                className="h-4 w-4 accent-cherry" />
+              Use the Weeks 49 &amp; 50 poster
+            </label>
+            {!draft.artwork && (
+              <>
+                <Field label="Notice title">
+                  <input className={inputCls} value={draft.title} maxLength={100}
+                    onChange={(event) => edit({ title: event.target.value })} />
+                </Field>
+                <Field label="Notice message">
+                  <textarea className={inputCls + " py-2"} rows={3} value={draft.message} maxLength={1000}
+                    onChange={(event) => edit({ message: event.target.value })} />
+                </Field>
+              </>
+            )}
             <p className="text-xs text-cherry/70">Optional schedule (Europe/Helsinki time)</p>
             <div className="grid gap-3 sm:grid-cols-2">
               <Field label="Starts at">
@@ -99,7 +111,7 @@ export function WebsiteNoticeSettings() {
             <GhostBtn onClick={() => setPreview((value) => !value)}>{preview ? "Hide preview" : "Preview notice"}</GhostBtn>
             {conflict && <GhostBtn onClick={reloadSaved}>Reload saved notice</GhostBtn>}
           </div>
-          {preview && <WebsiteNoticeCard title={draft.title.trim() || "Notice title"} message={draft.message.trim() || "Notice message"}
+          {preview && <WebsiteNoticeCard title={draft.title.trim() || "Notice title"} message={draft.message.trim() || "Notice message"} artwork={draft.artwork}
             closeLabel="Close preview" onClose={() => setPreview(false)} />}
         </>
       ) : error ? <GhostBtn onClick={reloadSaved}>Retry loading notice</GhostBtn> : <p role="status">Loading notice…</p>}
