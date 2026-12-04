@@ -552,7 +552,13 @@ async function createPendingOrder(req: Request, body: z.infer<typeof customerOrd
     if (previous.checkout_request_hash !== requestHash) throw new Error("payment.attemptMismatch");
     const existing = await getOrder(previous.id);
     if (!existing) throw new Error("order.notFound");
-    return { order: existing, settings: await loadSettings(), reused: true };
+    const settings = await loadSettings({ checkout: true });
+    // Only an already-bound Stripe checkout may resume while the kitchen is closed.
+    if (existing.paymentStatus === "pending" && !existing.checkoutSessionId &&
+        settings.closedUntil && Date.parse(settings.closedUntil) > Date.now()) {
+      throw new Error("order.temporarilyClosed");
+    }
+    return { order: existing, settings, reused: true };
   }
   validateDeliveryAddress(body.type, body.address);
   const settings = await loadSettings({ checkout: true });

@@ -8,13 +8,26 @@ const dbModule = require.resolve("../src/supabase.ts");
 const until = new Date(Date.now() + 3600_000).toISOString();
 const existing = require(dbModule);
 let writes = 0;
+let previousAttempt = null;
+let providerCreates = 0;
+const stripeId = require.resolve("stripe");
+require(stripeId);
+require.cache[stripeId].exports = class {
+  checkout = { sessions: { create: async () => { providerCreates++; throw Error("Unexpected new Stripe session"); } } };
+};
+const ordersId = require.resolve("../src/supabase-orders.ts");
+const orders = require(ordersId);
+require.cache[ordersId].exports = { ...orders, getOrder: async () => ({
+  id:"prior-order", createdAt:Date.now(), paymentStatus:"pending", customer:{}, lines:[], total:10
+}) };
+
 require.cache[dbModule].exports = { ...existing, logActivity() {}, db: {
   auth: { getUser: async id => ({ data: { user: { id } } }) },
   from(name) {
     const read = {
       select: () => read, eq: (_column, id) => { read.id = id; return read; },
       single: async () => ({ data: { closed_until: until } }),
-      maybeSingle: async () => ({ data: name === "staff_users" ? { id: read.id, role: read.id, active: true } : null }),
+      maybeSingle: async () => ({ data: name === "staff_users" ? { id: read.id, role: read.id, active: true } : previousAttempt }),
     };
     return read;
   },
@@ -65,4 +78,17 @@ test("checkout route rejects a new immediate or scheduled order before Stripe", 
     assert.equal((await res.json()).error,"order.temporarilyClosed");
     assert.equal(res.status,400);
   }
+});
+
+test("a reserved order without a Stripe session cannot start a new checkout during closure", async () => {
+  const body = { attemptId:"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", type:"pickup", total:10,
+    customer:{name:"Fixture",email:"fixture@example.invalid",phone:"0401234567"},
+    lines:[{key:"fixture",itemId:"pizza",variantLabel:"Med",qty:1,unitPrice:10,options:[]}] };
+  const parsed = require("../src/schemas.ts").customerOrderSchema.parse(body);
+  previousAttempt = { id:"prior-order", checkout_request_hash:require("../src/checkout-attempt.ts").checkoutFingerprint({...parsed,total:0}) };
+  try {
+    const res = await fetch(origin+"/api/checkout/session",{method:"POST",headers:headers("fixture"),body:JSON.stringify(body)});
+    assert.equal((await res.json()).error,"order.temporarilyClosed");
+    assert.equal(providerCreates,0);
+  } finally { previousAttempt = null; }
 });
