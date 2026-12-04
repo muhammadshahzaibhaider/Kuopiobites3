@@ -37,6 +37,7 @@ import { requestOrderRefund, reconcileRefundEvent } from "./order-refund";
 import { openCheckoutSession } from "./checkout-session";
 import { recoverCheckoutRetry } from "./checkout-retry";
 import { changePaidOrderStatus, reconcileOrderPayment } from "./order-payment";
+import { startPaymentRecovery } from "./payment-recovery";
 import { publicTrackOrder } from "./order-public";
 import { receiveStripeCheckoutWebhook, applyStripeCheckoutEvent, type CheckoutCommand } from "./stripe-checkout-event";
 import { addFavorite, listFavorites, mergeFavorites, removeFavorite, safeListFavorites } from "./supabase-favorites";
@@ -700,15 +701,8 @@ function withStatus(order: Order) {
 
 app.get("/api/orders", requireStaff("kitchen"), wrap(async (_req, res) => {
   const orders = await listOrders(300, true);
-  const pendingWindowMs = 3 * 60 * 60 * 1000;
-  const now = Date.now();
-  ok(res, orders
-    .filter((order) => {
-      const pay = String(order.paymentStatus);
-      if (["paid", "demo_paid", "refunded"].includes(pay)) return true;
-      return pay === "pending" && now - order.createdAt < pendingWindowMs;
-    })
-    .map((order) => ({ ...order, status: orderStatus(order) })));
+  ok(res, orders.filter(order => order.paymentStatus === "paid" || order.paymentStatus === "refunded")
+    .map(withStatus));
 }));
 
 app.get("/api/orders/:id", wrap(async (req, res) => {
@@ -1389,6 +1383,22 @@ app.use((err: Error & { status?: number; type?: string }, req: Request, res: Res
 });
 
 if (!process.env.VERCEL) {
+  if (stripeClient) startPaymentRecovery({
+    claim: async () => {
+      const { data, error } = await supabaseDb.rpc("claim_payment_checks");
+      if (error) throw error;
+      return data ?? [];
+    },
+    retrieveSession: id => stripeClient.checkout.sessions.retrieve(id),
+    process: processCheckoutCommand,
+    retireExpired: async row => {
+      const { error } = await supabaseDb.from("orders").update({ payment_recheck_at: "infinity" })
+        .eq("id", row.order_id).eq("checkout_session_id", row.session_id)
+        .eq("payment_status", "pending").eq("status", "cancelled").eq("stripe_cancel_processed", true);
+      if (error) throw error;
+    },
+    onError: () => safeLogError("payment-recovery", new Error("payment.recoveryFailed")),
+  });
   app.listen(CFG.port, "0.0.0.0", () => {
     console.log(`backend listening on :${CFG.port} (origins: ${CFG.corsOrigins.join(", ")})`);
   });
