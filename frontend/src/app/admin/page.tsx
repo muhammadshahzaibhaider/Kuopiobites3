@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "reac
 import { AnimatePresence, motion } from "framer-motion";
 import { cx } from "@/lib/format";
 import { useLang } from "@/lib/i18n";
+import { OrderFeedbackInbox } from "@/admin/order-feedback";
 import { useShop, useTick } from "@/lib/store";
 import { Ic } from "@/admin/icons";
 import { Pill, useLocal } from "@/admin/ui";
@@ -173,7 +174,11 @@ const ALL_LEAVES: Leaf[] = NAV.flatMap((g) => (g.leaves ?? (g.leaf ? [{ id: g.le
 function AdminShell({ onLogout }: { onLogout: () => void }) {
   const [tabs, setTabs] = useLocal<string[]>("kb_admin_tabs", ["dashboard"]);
   const [active, setActive] = useLocal<string>("kb_admin_active", "dashboard");
-  const validIds = useMemo(() => new Set(ALL_LEAVES.map((leaf) => leaf.id)), []);
+  const { staffRole } = useShop();
+  const feedbackAllowed = staffRole === "owner";
+  const validIds = useMemo(() => new Set([
+    ...ALL_LEAVES.map((leaf) => leaf.id), ...(feedbackAllowed ? ["customers.feedback"] : []),
+  ]), [feedbackAllowed]);
   const activeId = validIds.has(active) ? active : "dashboard";
   const [openGroups, setOpenGroups] = useState<Set<string>>(new Set(["orders", "menu"]));
   const [mobileNav, setMobileNav] = useState(false);
@@ -192,7 +197,7 @@ function AdminShell({ onLogout }: { onLogout: () => void }) {
   const deferredAlerts = useRef(new Set<string>());
   const firstSeenAt = useRef<Map<string, number>>(new Map());
   const { orders, orderStatus, refreshKitchen } = useShop();
-  const { lang, setLang } = useLang();
+  const { lang, setLang, t } = useLang();
   useTick(4000);
 
   const isPaid = (o: Order) => o.paymentStatus === "paid" || o.paymentStatus === "demo_paid";
@@ -289,15 +294,19 @@ function AdminShell({ onLogout }: { onLogout: () => void }) {
     if (active !== activeId) setActive(next.includes(activeId) ? activeId : next[0]);
   }, [tabs, active, activeId, validIds, setTabs, setActive]);
 
-  const labelOf = (id: string) => ALL_LEAVES.find((l) => l.id === id)?.label ?? id;
+  const feedbackLabel = t("feedback.inbox");
+  const labelOf = (id: string) => id === "customers.feedback" ? feedbackLabel : ALL_LEAVES.find((l) => l.id === id)?.label ?? id;
   const filteredNav = useMemo(() => {
-    if (!navQuery.trim()) return NAV;
+    const nav = feedbackAllowed ? NAV.map(group => group.id === "customers" ? {
+      ...group, leaves: [...(group.leaves ?? []), { id: "customers.feedback", label: feedbackLabel, icon: "star" }],
+    } : group) : NAV;
+    if (!navQuery.trim()) return nav;
     const q = navQuery.toLowerCase();
-    return NAV.map((g) => ({
+    return nav.map((g) => ({
       ...g,
       leaves: g.leaves?.filter((l) => l.label.toLowerCase().includes(q)),
     })).filter((g) => (g.leaves ? g.leaves.length > 0 : g.label.toLowerCase().includes(q)));
-  }, [navQuery]);
+  }, [navQuery, feedbackAllowed, feedbackLabel]);
 
   const navContent = (isMobile: boolean) => {
     const open = isMobile || expanded;
@@ -582,6 +591,7 @@ function renderView(id: string, go: (v: string) => void) {
     case "menu.special": return <SpecialsView />;
     case "customers": return <CustomersView />;
     case "customers.streaks": return <WalkInStreaksView />;
+    case "customers.feedback": return <OrderFeedbackInbox />;
     case "analytics.sales": return <AnalyticsView mode="sales" />;
     case "analytics.items": return <AnalyticsView mode="items" />;
     case "analytics.peaks": return <AnalyticsView mode="peaks" />;
