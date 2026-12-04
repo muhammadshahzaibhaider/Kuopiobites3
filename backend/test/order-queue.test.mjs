@@ -8,7 +8,13 @@ const ticket=(id,status='placed')=>({id,type:'pickup',status,created_at:'2026-11
 const active=Array.from({length:501},(_,i)=>ticket('KB-'+String(i).padStart(4,'0')));
 let pages=0;
 require.cache[source]={id:source,filename:source,loaded:true,exports:{...real,db:{from:()=>{
- let onlyActive=false,cursor='';const q={select:()=>q,order:()=>q,limit:()=>q,in:()=>{onlyActive=true;return q},or:()=>q,gt:(_,id)=>{cursor=id;return q},then:resolve=>{
+ let onlyActive=false,cursor='',paymentFilter=false;const q={select:()=>q,order:()=>q,limit:()=>q,in:(field,values)=>{
+   if(field==="status") onlyActive=true;
+   if(field==="payment_status"){assert.deepEqual(values,["paid","refunded"]);paymentFilter=true;}
+   return q;
+ },eq:(field,value)=>{assert.equal(field,"payment_status");assert.equal(value,"paid");paymentFilter=true;return q},
+ or:(filter)=>{assert.match(filter,/payment_ref.not.like.demo/);return q},gt:(_,id)=>{cursor=id;return q},then:resolve=>{
+  assert.equal(paymentFilter,true);
   if(onlyActive)pages++;
   return Promise.resolve(resolve({data:onlyActive?active.filter(o=>o.id>cursor).slice(0,500):[ticket('KB-recent-history','completed')],error:null}));
  }};return q;

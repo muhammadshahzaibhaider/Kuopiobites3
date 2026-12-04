@@ -103,7 +103,10 @@ export async function getOrder(id: string): Promise<Order | null> {
 }
 
 export async function listOrders(limit = 300, includeActive = false): Promise<Order[]> {
-  const { data, error } = await db.from("orders").select("*, order_items(*)").order("created_at", { ascending: false }).limit(limit);
+  let history = db.from("orders").select("*, order_items(*)");
+  if (includeActive) history = history.in("payment_status", ["paid", "refunded"])
+    .or("payment_ref.is.null,payment_ref.not.like.demo:*");
+  const { data, error } = await history.order("created_at", { ascending: false }).limit(limit);
   if (error) throw new Error(error.message);
   if (!includeActive) return (data ?? []).map((row) => toApiOrder(row as OrderRow));
   const merged = new Map((data ?? []).map((row) => [row.id, row]));
@@ -111,7 +114,7 @@ export async function listOrders(limit = 300, includeActive = false): Promise<Or
   for (;;) {
     let query = db.from("orders").select("*, order_items(*)")
       .in("status", ["placed", "accepted", "preparing", "ready"])
-      .or(`payment_status.in.(paid,refunded),and(payment_status.eq.pending,created_at.gte.${new Date(Date.now() - 3 * 60 * 60_000).toISOString()})`)
+      .eq("payment_status", "paid").or("payment_ref.is.null,payment_ref.not.like.demo:*")
       .order("id", { ascending: true }).limit(500);
     if (cursor) query = query.gt("id", cursor);
     const { data: active, error: activeError } = await query;

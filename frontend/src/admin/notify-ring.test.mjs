@@ -43,33 +43,27 @@ test("uses the production ring-window calculation", async () => {
   assert.equal(n.ringUntilFor(now + 300_001, now), 0);
 });
 
-test("new paid, unpaid and demo-paid orders get the same ring window", async () => {
+test("only confirmed payments open the ring window; a delayed confirmation gets its full window", async () => {
   const n = await fresh();
   const now = 1_700_000_000_000;
-  for (const paymentStatus of ["pending", "paid", "demo_paid", undefined]) {
-    const seen = new Map();
-    const order = { id: "ticket", status: "placed", paymentStatus, createdAt: now - 600_000 };
-    assert.equal(n.ringUntilForOrders([order], seen, now), now + 300_000);
-    assert.equal(seen.get(order.id), now);
-  }
-});
-
-test("polls and pending-to-paid changes do not reset or extend an existing window", async () => {
-  const n = await fresh();
   const seen = new Map();
-  const now = 1_700_000_000_000;
-  const order = { id: "ticket", status: "placed", paymentStatus: "pending" };
-  n.ringUntilForOrders([order], seen, now);
-  assert.equal(n.ringUntilForOrders([{ ...order, paymentStatus: "paid" }], seen, now + 10_000), now + 300_000);
-  assert.equal(n.ringUntilForOrders([order], seen, now + 300_001), 0);
+  const ticket = { id: "ticket", status: "placed", createdAt: now - 600_000 };
+  for (const paymentStatus of ["pending", "failed", "refunded", "demo_paid", undefined]) {
+    assert.equal(n.ringUntilForOrders([{ ...ticket, paymentStatus }], seen, now), 0);
+    assert.equal(seen.size, 0);
+  }
+  const paid = { ...ticket, paymentStatus: "paid" };
+  assert.equal(n.ringUntilForOrders([paid], seen, now + 10_000), now + 310_000);
+  assert.equal(n.ringUntilForOrders([paid], seen, now + 20_000), now + 310_000);
+  assert.equal(n.ringUntilForOrders([paid], seen, now + 310_001), 0);
 });
 
 test("a second order extends ringing without extending the first order's window", async () => {
   const n = await fresh();
   const seen = new Map();
   const now = 1_700_000_000_000;
-  const first = { id: "first", status: "placed" };
-  const second = { id: "second", status: "placed" };
+  const first = { id: "first", status: "placed", paymentStatus: "paid" };
+  const second = { id: "second", status: "placed", paymentStatus: "paid" };
   n.ringUntilForOrders([first], seen, now);
   assert.equal(n.ringUntilForOrders([first, second], seen, now + 60_000), now + 360_000);
   assert.equal(seen.get("first"), now);
@@ -80,7 +74,7 @@ test("acceptance, cancellation, refund and completion remove tickets from ringin
   const n = await fresh();
   for (const patch of [{ status: "accepted" }, { status: "preparing" }, { status: "completed" }, { status: "cancelled" }, { refunded: true }, { statusOverride: "accepted" }]) {
     const seen = new Map([["ticket", 1000]]);
-    const order = { id: "ticket", status: "placed", ...patch };
+    const order = { id: "ticket", status: "placed", paymentStatus: "paid", ...patch };
     assert.equal(n.ringUntilForOrders([order], seen, 2000), 0);
     assert.equal(seen.size, 0);
   }
@@ -89,7 +83,7 @@ test("acceptance, cancellation, refund and completion remove tickets from ringin
 test("resolving one ticket keeps the other ticket's ringtone active", async () => {
   const n = await fresh();
   const seen = new Map([["first", 1000], ["second", 2000]]);
-  assert.equal(n.ringUntilForOrders([{ id: "first", status: "accepted" }, { id: "second", status: "placed" }], seen, 3000), 302_000);
+  assert.equal(n.ringUntilForOrders([{ id: "first", status: "accepted" }, { id: "second", status: "placed", paymentStatus: "paid" }], seen, 3000), 302_000);
   assert.deepEqual([...seen.keys()], ["second"]);
 });
 

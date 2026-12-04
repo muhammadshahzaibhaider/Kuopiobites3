@@ -208,13 +208,13 @@ export function ringUntilFor(now: number, firstSeenAt: number, windowMs = NEW_OR
   return firstSeenAt + windowMs > now ? firstSeenAt + windowMs : 0;
 }
 
-type RingOrder = { id: string; status?: OrderStatus; statusOverride?: OrderStatus; refunded?: boolean };
+type RingOrder = { id: string; status?: OrderStatus; statusOverride?: OrderStatus; paymentStatus?: string; refunded?: boolean };
 
 export function isOpenOrderTicket(order: RingOrder): boolean {
-  return (order.statusOverride ?? order.status ?? "placed") === "placed" && !order.refunded;
+  return order.paymentStatus === "paid" && (order.statusOverride ?? order.status ?? "placed") === "placed" && !order.refunded;
 }
 
-/** Payment confirmation is deliberately independent from notification eligibility. */
+/** Only confirmed kitchen tickets start or extend a notification window. */
 export function ringUntilForOrders(orders: readonly RingOrder[], firstSeenAt: Map<string, number>, now: number): number {
   const live = orders.filter(isOpenOrderTicket);
   const ids = new Set(live.map((order) => order.id));
