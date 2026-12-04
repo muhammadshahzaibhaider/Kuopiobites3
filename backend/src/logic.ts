@@ -157,6 +157,7 @@ export async function validateOrder(
   s: Settings,
   body: { type: "pickup" | "delivery"; lines: CartLine[]; scheduled?: { date: string; time: string }; lang?: Lang; code?: string; address?: string }
 ): Promise<PricedCart> {
+  if (s.closedUntil && Date.parse(s.closedUntil) > Date.now()) throw new Error("order.temporarilyClosed");
   if (s.paused) throw new Error("order.paused");
   const items = await effectiveItems();
   const preorderLines = body.lines.filter((line) => items.find((item) => item.id === line.itemId)?.availability?.mode === "preorder_only");

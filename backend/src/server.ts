@@ -122,7 +122,7 @@ app.use((req, res, next) => {
     return next();
   }
   res.setHeader("Cache-Control", "no-store");
-  if (req.method === "GET" && ["/api/health", "/api/settings/website-notice"].includes(req.path)) return next();
+  if (req.method === "GET" && ["/api/health", "/api/settings/website-notice", "/api/store-closure"].includes(req.path)) return next();
   res.locals.csrfToken = ensureCsrfCookie(res, req);
   return readAuth(req, res, next);
 });
@@ -240,6 +240,33 @@ app.get("/api/items/:id", wrap(async (req, res) => {
     const staff = auth?.scope === "staff" && await staffById(auth.sub);
     ok(res, staff ? publicSettings : { ...publicSettings, offers: publicSettings.offers.filter((o) => o.active && !o.code) });
   }));
+
+app.get("/api/store-closure", wrap(async (_req, res) => {
+  const { data, error } = await supabaseDb.from("shop_settings").select("closed_until").eq("id", true).single();
+  if (error) throw new Error("settings.load.storeClosure");
+  ok(res, { until: data.closed_until, serverTime: Date.now() });
+}));
+
+const closureChange = z.discriminatedUnion("mode", [
+  z.object({ mode: z.literal("duration"), minutes: z.number().int().positive().max(2147483647) }).strict(),
+  z.object({ mode: z.literal("local"), local: z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/) }).strict(),
+  z.object({ mode: z.literal("next") }).strict(),
+  z.object({ mode: z.literal("reopen") }).strict(),
+]);
+app.put("/api/store-closure", requireStaff("owner"), wrap(async (req, res) => {
+  const { expected, change } = z.object({
+    expected: z.string().datetime({ offset: true }).nullable(), change: closureChange,
+  }).strict().parse(req.body);
+  const { data, error } = await supabaseDb.rpc("set_store_closure", {
+    p_expected: expected, p_mode: change.mode,
+    p_minutes: change.mode === "duration" ? change.minutes : null,
+    p_local: change.mode === "local" ? change.local : null,
+  });
+  if (error) throw error;
+  const staff = authStaff(req);
+  logActivity(staff.username, staff.role, data ? `store closure until ${data}` : "store reopened");
+  ok(res, { until: data, serverTime: Date.now() });
+}));
 
 app.get("/api/settings/website-notice", wrap(async (_req, res) => {
   ok(res, publicWebsiteNotice(await readWebsiteNotice()));
@@ -528,7 +555,7 @@ async function createPendingOrder(req: Request, body: z.infer<typeof customerOrd
     return { order: existing, settings: await loadSettings(), reused: true };
   }
   validateDeliveryAddress(body.type, body.address);
-  const settings = await loadSettings();
+  const settings = await loadSettings({ checkout: true });
   const priced = await validateOrder(settings, { type: body.type, lines: body.lines as CartLine[], scheduled: body.scheduled, lang: body.lang, code: body.code, address: body.address });
   let redeemStreak = false;
   if (body.redeemStreak) {

@@ -53,6 +53,43 @@ before(() => {
  assert.equal(created.id,fullOrder.id);
  assert.equal(query("select quantity from public.order_items where order_id='KB-full-schema'"),'2');
  assert.equal(query("select jsonb_array_length(checkout_cart_snapshot) from public.orders where id='KB-full-schema'"),'1');
+ // Closure is evaluated at insertion, leaving the admitted pending order payable.
+ const close = (expected, mode, minutes = null, local = null) => query(
+   "set role service_role; select public.set_store_closure(" + [expected,mode,minutes,local].map(quote).join(",") + ")");
+ for (const minutes of [30,60,17]) {
+   const end = close(null, "duration", minutes);
+   assert.equal(query("select round(extract(epoch from (closed_until - now()))/60) from public.shop_settings"), String(minutes));
+   assert.throws(() => close(null, "reopen"), /concurrentUpdate/);
+   for (const scheduled_for of [null, "2030-07-10T10:00Z"]) {
+     const blocked = {...fullOrder,id:"blocked",scheduled_for};
+     assert.throws(() => query("set role service_role; select public.create_checkout_order(" +
+       [blocked,fullItems,"blocked","hash",false,null].map(quote).join(",") + ")"), /order.temporarilyClosed/);
+   }
+   assert.equal(query("select count(*) from public.orders where id='blocked'"),"0");
+   close(end,"reopen");
+ }
+ const year = new Date().getUTCFullYear()+2;
+ for (const [month,offset] of [["01","10:00"],["07","09:00"]]) {
+   const end = close(null,"local",null,year+"-"+month+"-15T12:00");
+   assert.equal(new Date(end).toISOString().slice(11,16),offset);
+   close(end,"reopen");
+ }
+ const sunday = (month) => {
+   const day = new Date(Date.UTC(year,month,0));
+   day.setUTCDate(day.getUTCDate()-day.getUTCDay());
+   return day.toISOString().slice(0,10)+"T03:30";
+ };
+ for (const month of [3,10]) assert.throws(()=>close(null,"local",null,sunday(month)),/invalidClosureTime/);
+ query("update public.shop_settings set hours=(select jsonb_object_agg(n::text,jsonb_build_object('open','10:00','close','20:00')) from generate_series(0,6) n)");
+ const next = close(null,"next");
+ assert.equal(query("select to_char(closed_until at time zone 'Europe/Helsinki','HH24:MI') from public.shop_settings"),"10:00");
+ query("update public.orders set payment_status='paid' where id='KB-full-schema'");
+ assert.equal(query("select payment_status from public.orders where id='KB-full-schema'"),"paid");
+ close(next,"reopen");
+ assert.throws(()=>query("set role authenticated; select public.set_store_closure(null,'reopen')"),/permission denied/);
+ query("update public.shop_settings set closed_until=now()-interval '1 second'");
+ assert.ok(query("set role service_role; select public.create_checkout_order(" +
+   [{...fullOrder,id:"after-expiry"},fullItems,"after-expiry","hash",false,null].map(quote).join(",")+")"));
  // Exercise the dashboard write and full-save conflict guard with actual triggers and grants.
  query("update public.shop_settings set extra=extra || '{\"orderStreaks\":{\"fixture\":{\"count\":3}},\"orderStreakClaims\":[]}'::jsonb where id");
  const originalVersion = query("select updated_at from public.shop_settings where id");

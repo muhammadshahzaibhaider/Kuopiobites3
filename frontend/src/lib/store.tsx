@@ -5,6 +5,7 @@
  * and routes every mutation through the typed API client. No business logic here:
  * prices/availability/pre-order rules execute in /backend (src/logic.ts).
  */
+import { useStoreClosure } from "./store-closure";
 import { quoteIdentity } from "./quote-identity";
 import React, {
   createContext, useCallback, useContext, useEffect, useMemo, useRef, useState,
@@ -26,6 +27,7 @@ import type {
 export interface Toast { id: string; msg: string; kind: "ok" | "err" }
 
 interface ShopCtx {
+  closure: ReturnType<typeof useStoreClosure>;
   settings: Settings;
   /** True once settings came back from the backend at least once. Pages that
       print opening hours wait for this so build-time defaults never flash. */
@@ -152,6 +154,7 @@ const readPending = (): PendingAction | null => {
 const clearPending = () => { try { sessionStorage.removeItem(PENDING_ACTION_KEY); } catch { /* noop */ } };
 
 export function ShopProvider({ children }: { children: React.ReactNode }) {
+  const closure = useStoreClosure();
   const pathname = usePathname() || "";
   const onAdmin = pathname.startsWith("/admin");
   const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
@@ -807,6 +810,7 @@ export function ShopProvider({ children }: { children: React.ReactNode }) {
   };
 
   const value: ShopCtx = {
+    closure,
     settings, settingsReady, saveSettings, adminItems,
     overrides: { items: {}, order: {} },
     patchItem, saveMenuItem, archiveMenuItem, moveItem, moveItemTo, addItem, removeAdded, addCat, updateCat, deleteCat, setItemText,

@@ -37,6 +37,7 @@ async function settingsPersistRead<T>(result: PromiseLike<{ data: T | null; erro
 
 type SettingsRow = {
   paused: boolean;
+  closed_until?: string | null;
   pause_message: string | null;
   hours: Settings["hours"];
   delivery_fee: number;
@@ -50,7 +51,7 @@ type SettingsRow = {
   extra: Record<string, unknown>;
 };
 
-export async function loadSettings(): Promise<Settings> {
+export async function loadSettings(options: { checkout?: boolean } = {}): Promise<Settings> {
   const [settingsResult, categoryResult, itemResult, toppingResult, offerResult, specialResult] = await Promise.all([
     db.from("shop_settings").select("*").eq("id", true).single(),
     db.from("categories").select("id, name_fi, name_en, photo_url, photo_alt_fi, photo_alt_en, sort_order, visible").order("sort_order"),
@@ -175,6 +176,7 @@ export async function loadSettings(): Promise<Settings> {
   return {
     ...DEFAULT_SETTINGS,
     paused: row.paused,
+    ...(options.checkout ? { closedUntil: row.closed_until ?? null } : {}),
     pauseMessage: row.pause_message ?? DEFAULT_SETTINGS.pauseMessage,
     hours: (row.hours && typeof row.hours === "object" ? row.hours : DEFAULT_SETTINGS.hours) ?? DEFAULT_SETTINGS.hours,
     deliveryFee: Number(row.delivery_fee),
