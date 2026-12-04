@@ -759,6 +759,11 @@ app.patch("/api/orders/:id/status", requireStaff("kitchen"), wrap(async (req, re
       process: processCheckoutCommand,
     }),
     update: async (orderId, status, expected) => {
+      if (status === "accepted") {
+        const { data, error } = await supabaseDb.rpc("accept_and_prepare", { p_order_id: orderId });
+        if (error) throw error;
+        return data === true;
+      }
       const { data, error } = await supabaseDb.from("orders").update({ status })
         .eq("id", orderId).eq("payment_status", "paid").eq("status", expected).select("id");
       if (error) throw error;
@@ -766,7 +771,7 @@ app.patch("/api/orders/:id/status", requireStaff("kitchen"), wrap(async (req, re
     },
   });
   const staff = authStaff(req);
-  logActivity(staff.username, staff.role, `order ${id} -> ${b.status}`);
+  logActivity(staff.username, staff.role, `order ${id} -> ${orderStatus(next)} (requested ${b.status})`);
   ok(res, withStatus(next));
 }));
 

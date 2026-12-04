@@ -226,7 +226,7 @@ export function OrdersView({ mode }: { mode: "queue" | "history" | "refunds" }) 
       render: (o) =>
         mode !== "refunds" && orderStatus(o) !== "completed" ? (
           <button
-            onClick={async (e) => { e.stopPropagation(); const next = NEXT[orderStatus(o)]; if (await setOrderStatus(o.id, next)) toast(`${o.id} → ${next}`); }}
+            onClick={async (e) => { e.stopPropagation(); const next = NEXT[orderStatus(o)]; if (await setOrderStatus(o.id, next)) toast(`${o.id} → ${next === "accepted" ? "preparing" : next}`); }}
             className="inline-flex min-h-[30px] items-center gap-1 rounded-lg bg-cherry px-2.5 text-[11px] font-black text-cream hover:bg-cherry-bright"
           >
             <Ic n="chevR" size={12} /> {NEXT[orderStatus(o)]}
@@ -359,7 +359,7 @@ export function OrdersView({ mode }: { mode: "queue" | "history" | "refunds" }) 
               {orderStatus(detail) !== "completed" && (
                 <select value={orderStatus(detail)} onChange={async (e) => {
                   const next = e.target.value as OrderStatus;
-                  if (await setOrderStatus(detail.id, next)) setDetail({ ...detail, statusOverride: next, status: next });
+                  await setOrderStatus(detail.id, next);
                 }} className={inputCls + " w-auto"}>
                   {["placed", "accepted", "preparing", "ready", "completed"].map((s) => <option key={s} value={s}>{s}</option>)}
                 </select>

@@ -93,6 +93,7 @@ before(() => {
  query(readFileSync(new URL("../../supabase/migrations/20261126120000_audit_privacy_status.sql",import.meta.url),"utf8"));
  query(readFileSync(new URL("../../supabase/migrations/20261126130000_checkout_reliability.sql",import.meta.url),"utf8"));
  query(readFileSync(new URL("../../supabase/migrations/20261126140000_reward_redemption_threshold.sql",import.meta.url),"utf8"));
+ query(readFileSync(new URL("../../supabase/migrations/20261203000300_accept_and_prepare.sql",import.meta.url),"utf8"));
  legacy = JSON.parse(query("select jsonb_agg(to_jsonb(o)) from public.orders o"));
 });
 beforeEach(() => {
@@ -259,15 +260,15 @@ dbTest("BUG-002 missing webhook recovers canonical paid session and accepts desp
  const accepted=await changePaidOrderStatus(o.id,"accepted",{
   get,
   reconcile:order=>reconcileOrderPayment(order,{retrieveSession:async()=>canonical,process:async command=>processEvent(command)}),
-  update:async(id,status)=>query("update public.orders set status="+quote(status)+" where id="+quote(id)+" and payment_status='paid' returning id")===id,
+  update:async(id)=>query("set role service_role; select public.accept_and_prepare("+quote(id)+")")==="t",
  });
- assert.equal(accepted.paymentStatus,"paid");assert.equal(accepted.statusOverride,"accepted");
+ assert.equal(accepted.paymentStatus,"paid");assert.equal(accepted.statusOverride,"preparing");
  assert.equal(row(o).stripe_paid_processed,false);assert.match(row(o).stripe_effects_error,/settingsUnavailable/);
  // Late unpaid expiry cannot cancel or delete this accepted ticket.
  processEvent(cmd(o,{p_event_type:"checkout.session.expired",p_payment_status:"unpaid",p_session_status:"expired"}));
- assert.equal(row(o).status,"accepted");assert.equal(count("order_items"),1);
+ assert.equal(row(o).status,"preparing");assert.equal(count("order_items"),1);
  query("insert into public.shop_settings(id,extra) values(true,'{}')");
- processEvent(cmd(o));assert.equal(row(o).status,"accepted");assert.equal(row(o).stripe_effects_error,null);
+ processEvent(cmd(o));assert.equal(row(o).status,"preparing");assert.equal(row(o).stripe_effects_error,null);
 });
 dbTest("BUG-002 mismatched amount plus legacy duplicate receipt recovers on corrected retry",()=>{
  const o=order(),e=cmd(o);
@@ -437,4 +438,26 @@ dbTest('expiry waits for the shared settings lock before taking promotion locks'
   child.stdin.end('commit;\n');await done;if(pending)await pending;
  }
  assert.equal(row(o).status,'cancelled');
+});
+
+dbTest("atomic acceptance rolls back on the second transition, coalesces retries, and leaves ready manual", async () => {
+ const unpaid=order();
+ const accept=id=>"set role service_role; select public.accept_and_prepare("+quote(id)+")";
+ assert.throws(()=>query(accept(unpaid.id)),/payment.notPaid/);
+ assert.throws(()=>query("set role authenticated; select public.accept_and_prepare("+quote(unpaid.id)+")"),/permission denied/);
+ const o=order({payment_status:"paid"});
+ query("create function public.fail_prepare() returns trigger language plpgsql as $$ begin if new.status='preparing' then raise exception 'injected'; end if; return new; end $$; create trigger fail_prepare before update on public.orders for each row execute function public.fail_prepare()");
+ try {
+   assert.throws(()=>query(accept(o.id)),/injected/);
+   assert.equal(row(o).status,"placed");
+ } finally { query("drop trigger fail_prepare on public.orders; drop function public.fail_prepare()"); }
+ assert.deepEqual(await Promise.all([queryAsync(accept(o.id)),queryAsync(accept(o.id))]),["t","t"]);
+ assert.equal(row(o).status,"preparing");
+ query("update public.orders set status='ready' where id="+quote(o.id));
+ assert.equal(query(accept(o.id)),"f");
+ query("update public.orders set status='completed' where id="+quote(o.id));
+ assert.equal(row(o).status,"completed");
+ const historical=order({payment_status:"paid",status:"accepted"});
+ assert.equal(query(accept(historical.id)),"f");
+ assert.equal(row(historical).status,"accepted");
 });
