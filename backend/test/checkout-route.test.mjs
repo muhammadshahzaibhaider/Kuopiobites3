@@ -129,3 +129,34 @@ test("reward redemption computes included VAT from the amount actually charged",
   assert.equal(includedVat(12.5, 0.135), 1.49);
   assert.equal(includedVat(0, 0.135), 0);
 });
+
+test("checkout rejects extra line fields before order or provider processing", async () => {
+  seedReturn();
+  const before = createCalls;
+  const response = await fetch(origin + "/api/checkout/session", {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ ...body, lines: [{ ...body.lines[0], unknown: true }] }),
+  });
+  assert.equal(response.status, 400);
+  assert.equal((await response.json()).error, "validation.failed");
+  assert.equal(createCalls, before);
+  assert.equal(retrieveCalls, 0);
+});
+
+test("another customer cannot read a pending order and gets only public tracking after payment", async () => {
+  seedReturn();
+  order.userId = "different-fixture-user";
+  const url = origin + "/api/orders/" + order.id;
+  const pending = await fetch(url);
+  assert.equal(pending.status, 403);
+  assert.equal((await pending.json()).error, "auth.forbidden");
+  order.paymentStatus = "paid";
+  const paid = await fetch(url);
+  assert.equal(paid.status, 200);
+  const { data } = await paid.json();
+  assert.equal(data.id, order.id);
+  assert.deepEqual(data.customer, { name: "", email: "", phone: "" });
+  for (const key of ["address", "note", "userId", "paymentId", "checkoutSessionId"]) {
+    assert.equal(Object.hasOwn(data, key), false, key);
+  }
+});
