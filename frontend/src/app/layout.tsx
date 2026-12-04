@@ -7,6 +7,7 @@ import Header from "@/components/Header";
 import Footer from "@/components/Footer";
 import CartDrawer from "@/components/CartDrawer";
 import LoginGate from "@/components/LoginGate";
+import { OrderFeedbackProvider } from "@/components/OrderFeedback";
 import { WebsiteNoticePopup } from "@/components/WebsiteNotice";
 import { FixedBackgroundGate, MobileCTA, PageFade, Splash, Toasts } from "@/components/chrome";
 import { LangProvider } from "@/lib/i18n";
@@ -52,17 +53,19 @@ export default function RootLayout({
         <FixedBackgroundGate />
         <LangProvider>
           <ShopProvider>
-            <Splash />
-            <Header />
-            <PageFade>
-              <main className="min-h-[70vh]">{children}</main>
-            </PageFade>
-            <Footer />
-            <CartDrawer />
-            <LoginGate />
-            <WebsiteNoticePopup />
-            <MobileCTA />
-            <Toasts />
+            <OrderFeedbackProvider>
+              <Splash />
+              <Header />
+              <PageFade>
+                <main className="min-h-[70vh]">{children}</main>
+              </PageFade>
+              <Footer />
+              <CartDrawer />
+              <LoginGate />
+              <WebsiteNoticePopup />
+              <MobileCTA />
+              <Toasts />
+            </OrderFeedbackProvider>
           </ShopProvider>
         </LangProvider>
       </body>

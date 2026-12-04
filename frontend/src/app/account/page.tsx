@@ -5,6 +5,7 @@ import { useState } from "react";
 import AuthForm, { PasswordStrength } from "@/components/AuthForm";
 import FavoritesSection from "@/components/FavoritesSection";
 import OrderStreak from "@/components/OrderStreak";
+import { GiveFeedback } from "@/components/OrderFeedback";
 import PasswordInput from "@/components/PasswordInput";
 import { describeAuthError, PASSWORD_MIN_LENGTH, passwordOk } from "@/lib/authErrors";
 import { cx, eur, fmtDate, fmtTime } from "@/lib/format";
@@ -148,9 +149,12 @@ export default function AccountPage() {
                     {o.refunded && " · refunded"}
                   </p>
                 </div>
-                <Link href={`/track/${o.id}`} className="min-h-[44px] rounded-full border-2 border-cherry px-5 text-sm font-black leading-[40px] text-cherry hover:bg-cherry hover:text-cream">
-                  {t("acct.track")}
-                </Link>
+                <div className="flex flex-wrap gap-2">
+                  <GiveFeedback orderId={o.id} />
+                  <Link href={`/track/${o.id}`} className="min-h-[44px] rounded-full border-2 border-cherry px-5 text-sm font-black leading-[40px] text-cherry hover:bg-cherry hover:text-cream">
+                    {t("acct.track")}
+                  </Link>
+                </div>
               </li>
             ))}
           </ul>

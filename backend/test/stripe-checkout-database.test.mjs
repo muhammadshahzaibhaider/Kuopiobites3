@@ -131,6 +131,7 @@ before(() => {
  query(readFileSync(new URL("../../supabase/migrations/20261126130000_checkout_reliability.sql",import.meta.url),"utf8"));
  query(readFileSync(new URL("../../supabase/migrations/20261126140000_reward_redemption_threshold.sql",import.meta.url),"utf8"));
  query(readFileSync(new URL("../../supabase/migrations/20261203000300_accept_and_prepare.sql",import.meta.url),"utf8"));
+ query(readFileSync(new URL("../../supabase/migrations/20261204132008_order_feedback.sql",import.meta.url),"utf8"));
  legacy = JSON.parse(query("select jsonb_agg(to_jsonb(o)) from public.orders o"));
 });
 beforeEach(() => {
@@ -497,4 +498,80 @@ dbTest("atomic acceptance rolls back on the second transition, coalesces retries
  const historical=order({payment_status:"paid",status:"accepted"});
  assert.equal(query(accept(historical.id)),"f");
  assert.equal(row(historical).status,"accepted");
+});
+
+dbTest("feedback caps concurrent and repeat prompts per visit and across visits", async () => {
+ query("insert into public.customers(id) values(" + quote(user) + ") on conflict do nothing");
+ const o = order({ payment_status: "paid", status: "completed" });
+ const other = order({ payment_status: "paid", status: "completed" });
+ const claim = (session, id = o.id) =>
+   "set role service_role; select public.claim_order_feedback_prompt(" + [user, session, id].map(quote).join(",") + ")";
+ const first = randomUUID();
+ assert.deepEqual((await Promise.all([queryAsync(claim(first)), queryAsync(claim(first))])).sort(), ["", o.id].sort());
+ assert.equal(query(claim(first, other.id)), "");
+ for (let i = 0; i < 3; i++) assert.equal(query(claim(randomUUID())), o.id);
+ assert.equal(query(claim(randomUUID())), "");
+ assert.equal(query("select count(*) from public.order_feedback_prompts where order_id=" + quote(o.id)), "4");
+ assert.equal(query("set role service_role; select order_id from public.list_eligible_order_feedback(" + quote(user) + ") where order_id=" + quote(o.id)), o.id);
+});
+
+dbTest("feedback enforces eligibility, atomic uniqueness, statistics and customer erasure", async () => {
+ query("insert into public.customers(id) values(" + quote(user) + ") on conflict do nothing");
+ const o = order({ payment_status: "paid", status: "completed" });
+ const other = "22222222-2222-4222-8222-222222222222";
+ const submit = (id, customer = user, rating = 5, comment = null) =>
+   "set role service_role; select public.submit_order_feedback(" + [customer, id, rating, comment].map(quote).join(",") + ")";
+ for (const fields of [
+   { payment_status: "pending", status: "placed" },
+   { payment_status: "paid", status: "ready" },
+   { payment_status: "refunded", status: "completed" },
+   { payment_status: "paid", status: "completed", payment_ref: "demo:fixture" },
+ ]) assert.equal(query(submit(order(fields).id)), "ineligible");
+ assert.equal(query(submit(o.id, other)), "ineligible");
+ assert.throws(() => query(submit(o.id, user, 6)), /check constraint/);
+ assert.throws(() => query(submit(o.id, user, 5, "x".repeat(501))), /check constraint/);
+ assert.equal(query("set role service_role; select public.claim_order_feedback_prompt(" + [user, randomUUID(), o.id].map(quote).join(",") + ")"), o.id);
+ assert.deepEqual((await Promise.all([queryAsync(submit(o.id, user, 3, "Private note")), queryAsync(submit(o.id, user, 3, "Private note"))])).sort(), ["saved", "submitted"]);
+ assert.equal(query("set role service_role; select public.claim_order_feedback_prompt(" + [user, randomUUID(), o.id].map(quote).join(",") + ")"), "");
+ assert.equal(query("set role service_role; select order_id from public.list_eligible_order_feedback(" + quote(user) + ") where order_id=" + quote(o.id)), "");
+ const inbox = JSON.parse(query("set role service_role; select public.read_order_feedback(0)"));
+ assert.equal(inbox.average, 3);
+ assert.equal(inbox.total, 1);
+ assert.deepEqual(inbox.rows.map(({ order_id, rating, comment, customer_id }) => [order_id, rating, comment, customer_id]), [[o.id, 3, "Private note", undefined]]);
+ assert.deepEqual(JSON.parse(query("set role service_role; select public.read_order_feedback(1)")).rows, []);
+ query("insert into public.orders(id,customer_id,status,payment_status) select 'KB-stat-'||n," + quote(user) +
+   ",'completed','paid' from generate_series(1,25) n; insert into public.order_feedback(order_id,customer_id,rating) select id,customer_id,5 from public.orders where id like 'KB-stat-%'");
+ const secondPage = JSON.parse(query("set role service_role; select public.read_order_feedback(1)"));
+ assert.equal(secondPage.total, 26);
+ assert.equal(secondPage.average, 4.92);
+ assert.equal(secondPage.rows.length, 1);
+ for (const role of ["anon", "authenticated"]) {
+   for (const sql of ["select * from public.order_feedback", "select * from public.order_feedback_prompts",
+     "select public.read_order_feedback(0)", submit(o.id).split("; ")[1]]) {
+     assert.throws(() => query("set role " + role + "; " + sql), /permission denied/);
+   }
+ }
+ query("set role service_role; select public.erase_customer(" + quote(user) + ")");
+ assert.equal(query("select count(*) from public.order_feedback"), "0");
+ assert.equal(query("select count(*) from public.order_feedback_prompts"), "0");
+ assert.equal(row(o).customer_id, null);
+});
+
+dbTest("feedback rollback preserves submissions and visit limits across a roll-forward", () => {
+ const filename = "20261204132008_order_feedback.sql";
+ const runSql = (directory) => query(readFileSync(new URL("../../supabase/" + directory + "/" + filename, import.meta.url), "utf8"));
+ query("insert into public.customers(id) values(" + quote(user) + ") on conflict do nothing");
+ const o = order({ payment_status: "paid", status: "completed" });
+ const claim = "set role service_role; select public.claim_order_feedback_prompt(" + [user, randomUUID(), o.id].map(quote).join(",") + ")";
+ assert.equal(query(claim), o.id);
+ assert.equal(query("set role service_role; select public.submit_order_feedback(" + [user, o.id, 4, "Keep"].map(quote).join(",") + ")"), "saved");
+ runSql("rollback");
+ assert.equal(query("select count(*) from public.order_feedback"), "1");
+ assert.equal(query("select count(*) from public.order_feedback_prompts"), "1");
+ assert.equal(row(o).status, "completed");
+ assert.equal(row(o).payment_status, "paid");
+ assert.equal(query("select has_table_privilege('service_role','public.order_feedback','SELECT')"), "f");
+ runSql("migrations");
+ assert.equal(query("select count(*) from public.order_feedback"), "1");
+ assert.equal(query(claim), "");
 });

@@ -10,6 +10,10 @@ import { CFG } from "./config";
 import { authClient, codeFlowAuthClient, db as supabaseDb, logActivity } from "./supabase";
 import { getItem, listCategories, listItems, toDatabaseItem } from "./supabase-menu";
 import { getOrder, listCustomerOrders, listOrders } from "./supabase-orders";
+import {
+  claimFeedbackPrompt, eligibleFeedback, feedbackPageSchema, feedbackPromptSchema, feedbackSchema,
+  readFeedback, submitFeedback,
+} from "./order-feedback";
 import { loadEditableSettings, readUserStreak, readWalkInClaims, saveSettings, writeUserStreak } from "./supabase-settings";
 import { sanitizeToppingGroups } from "./lib/v3";
 import {
@@ -1136,6 +1140,27 @@ app.get("/api/account/orders", requireCustomer, wrap(async (req, res) => {
   const auth = currentAuth(req)!;
   const orders = await listCustomerOrders(auth.sub, 50);
   ok(res, orders.map(withStatus));
+}));
+
+app.get("/api/account/feedback", requireCustomer, wrap(async (req, res) => {
+  ok(res, await eligibleFeedback(currentAuth(req)!.sub));
+}));
+
+app.post("/api/account/feedback/prompt", requireCustomer, wrap(async (req, res) => {
+  const { session, trackingOrder } = feedbackPromptSchema.parse(req.body);
+  ok(res, { orderId: await claimFeedbackPrompt(currentAuth(req)!.sub, session, trackingOrder) });
+}));
+
+app.post("/api/account/feedback/:id", requireCustomer, wrap(async (req, res) => {
+  const result = await submitFeedback(currentAuth(req)!.sub, paramId.parse(req.params.id), feedbackSchema.parse(req.body));
+  if (result === "ineligible") return fail(res, 403, "feedback.ineligible");
+  if (result === "submitted") return fail(res, 409, "feedback.submitted");
+  ok(res, { saved: true }, 201);
+}));
+
+app.get("/api/admin/feedback", requireStaff("owner"), wrap(async (req, res) => {
+  const { page } = feedbackPageSchema.parse(req.query);
+  ok(res, await readFeedback(page));
 }));
 
 app.get("/api/account/export", requireCustomer, wrap(async (req, res) => {
