@@ -43,10 +43,11 @@ export default function OrderPage() {
   const [mounted, setMounted] = useState(false);
   useEffect(() => setMounted(true), []);
   const hoursReady = mounted && settingsReady;
-  const open = useMemo(() => orderingInfo(settings), [settings, mounted, settingsReady]);
+  const closed = shop.closure.active;
+  const open = useMemo(() => orderingInfo({ ...settings, paused: settings.paused || closed }), [settings, mounted, settingsReady, closed]);
   const openLabel = !hoursReady
     ? ""
-    : open.paused
+    : closed ? t("order.temporarilyClosed") : open.paused
       ? t("open.paused")
       : open.open
         ? `${t("open.now")} ${open.info.closeAt}`
@@ -119,12 +120,13 @@ export default function OrderPage() {
     if (!minOk) reasons.push(`Delivery minimum is ${eur(settings.minOrder)} — add ${eur(Math.max(0, settings.minOrder - deliveryTotal))} more.`);
     if (type === "delivery" && !deliveryOn) reasons.push(t("order.deliveryOff"));
     if (tooFar) reasons.push(t("order.deliveryRadius"));
-    if (!(open.open || !!scheduled)) reasons.push(t("order.closedNote"));
+    if (closed) reasons.push(t("order.temporarilyClosed"));
+    else if (!(open.open || !!scheduled)) reasons.push(t("order.closedNote"));
     if (unavailable.length > 0) reasons.push(`${t("cart.unavailBlock")} ${unavailable.map((l) => l.name).join(", ")}`);
     if (invalidCount > 0) reasons.push(t("cart.issuesBlock"));
     if (preErr) reasons.push(t(preErr));
     return reasons;
-  }, [hoursReady, user, phoneOk, type, address, postalOk, minOk, settings.minOrder, deliveryTotal, tooFar, deliveryOn, open.open, scheduled, unavailable, invalidCount, preErr, t]);
+  }, [hoursReady, user, phoneOk, type, address, postalOk, minOk, settings.minOrder, deliveryTotal, tooFar, deliveryOn, closed, open.open, scheduled, unavailable, invalidCount, preErr, t]);
   const canPay = hoursReady && payBlockers.length === 0 && !paying && cart.length > 0;
 
   const pay = async () => {
@@ -168,6 +170,7 @@ export default function OrderPage() {
       toast(t("order.placed"));
       router.push(`/track/${checkout.order.id}`);
     } catch (e) {
+      if ((e as Error).message === "order.temporarilyClosed") void shop.closure.reload();
       toast(t((e as Error).message) ?? (e as Error).message, "err");
     } finally {
       setPaying(false);

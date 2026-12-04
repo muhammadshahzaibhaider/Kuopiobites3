@@ -131,7 +131,7 @@ export function TagBadge({ tag }: { tag: Tag }) {
 }
 
 export function OpenBadge({ big }: { big?: boolean }) {
-  const { settings, settingsReady } = useShop();
+  const { settings, settingsReady, closure } = useShop();
   const { t, dayName } = useLang();
   /* The label depends on the current Helsinki time *and* on owner-edited hours.
      `/` and the other marketing pages are prerendered, so build-time text can
@@ -142,8 +142,8 @@ export function OpenBadge({ big }: { big?: boolean }) {
   useEffect(() => setMounted(true), []);
   const ready = mounted && settingsReady;
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const st = useMemo(() => orderingInfo(settings), [settings, mounted, settingsReady]);
-  const label = st.paused
+  const st = useMemo(() => orderingInfo({ ...settings, paused: settings.paused || closure.active }), [settings, mounted, settingsReady, closure.active]);
+  const label = closure.active ? t("order.temporarilyClosed") : st.paused
     ? t("open.paused")
     : st.open
       ? `${t("open.now")} ${st.info.closeAt}`

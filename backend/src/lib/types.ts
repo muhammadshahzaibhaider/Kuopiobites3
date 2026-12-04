@@ -241,6 +241,7 @@ export interface DeliveryRule {
 
 export interface Settings {
   paused: boolean;
+  closedUntil?: string | null;
   hours: Hours;
   deliveryFee: number;
   minOrder: number;

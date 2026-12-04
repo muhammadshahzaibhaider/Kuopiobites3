@@ -1,4 +1,4 @@
-import crypto from "node:crypto";
+import { deepStrictEqual } from "node:assert";
 
 const base = process.env.SECURITY_CHECK_BASE || "http://localhost:4000";
 const orderId = process.env.SECURITY_CHECK_ORDER_ID || "";
@@ -28,22 +28,24 @@ const priced = await call("/api/cart/price", { method: "POST", body: { lines: [l
 assert(priced.status === 200, `price status ${priced.status}`);
 assert(priced.json.data.total > 0 && priced.json.data.total !== 0, "server accepted/took zero price");
 assert(priced.json.data.lines[0].unitPrice !== 0, "client unit price was trusted");
-const unknown = await call("/api/cart/price", { method: "POST", body: { lines: [{ ...line, unknown: true }], type: "pickup", lang: "en" } });
-assert(unknown.status === 400 && unknown.json.error === "validation.failed", "unknown request key was accepted");
+const quote = { lines: [line], type: "pickup", lang: "en" };
+const legacy = await call("/api/cart/price", { method: "POST", body: { ...quote, lines: [{ ...line, unknown: true }] } });
+assert(legacy.status === 200, "legacy quote line was rejected");
+deepStrictEqual(legacy.json.data, priced.json.data, "extra line metadata affected the server quote");
+const unknown = await call("/api/cart/price", { method: "POST", body: { ...quote, unknown: true } });
+assert(unknown.status === 400 && unknown.json.error === "validation.failed", "unknown quote envelope key was accepted");
 
 if (orderId) {
-  const email = `security-check-${crypto.randomUUID()}@example.test`;
-  const registered = await call("/api/auth/register", { method: "POST", body: { name: "IDOR Check", email, pass: "Correct horse battery staple!" } });
-  assert(registered.status === 201, `register ${registered.status}`);
-  const token = registered.json.data.devConfirmationToken;
-  assert(token, "local dev confirmation token unavailable; configure SMTP or run against local development");
-  const confirmed = await call("/api/auth/confirm-email", { method: "POST", body: { token } });
-  assert(confirmed.status === 200, `confirm ${confirmed.status}`);
-  const loggedIn = await call("/api/auth/login", { method: "POST", body: { email, pass: "Correct horse battery staple!" } });
-  assert(loggedIn.status === 200, `login ${loggedIn.status}`);
-  const forbidden = await call(`/api/orders/${encodeURIComponent(orderId)}`, { csrf: false });
-  assert(forbidden.status === 403, `cross-customer order read returned ${forbidden.status}`);
-  await call("/api/account", { method: "DELETE" });
+  // Use a pre-seeded pending order belonging to another fixture customer.
+  // Exercise the real read-only tracking route without creating or deleting accounts.
+  const session = process.env.SECURITY_CHECK_CUSTOMER_SESSION;
+  assert(session && ["127.0.0.1", "localhost", "[::1]"].includes(new URL(base).hostname),
+    "ownership check requires a loopback API and an isolated customer session");
+  jar.set("kb_customer_session", encodeURIComponent(session));
+  const identity = await call("/api/auth/session");
+  assert(identity.status === 200 && identity.json.data?.user?.id, "fixture customer is not signed in");
+  const forbidden = await call(`/api/orders/${encodeURIComponent(orderId)}`);
+  assert(forbidden.status === 403 && forbidden.json.error === "auth.forbidden", "foreign pending order was accessible");
 }
 
-console.log(JSON.stringify({ ok: true, checks: ["health", "server repricing", "strict unknown-key rejection", ...(orderId ? ["cross-customer order ownership"] : ["ownership check skipped: SECURITY_CHECK_ORDER_ID not set"])] }));
+console.log(JSON.stringify({ ok: true, checks: ["health", "server repricing", "ignored legacy line metadata", "strict quote envelope", ...(orderId ? ["cross-customer order ownership"] : ["ownership check skipped: SECURITY_CHECK_ORDER_ID not set"])] }));

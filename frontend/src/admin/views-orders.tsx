@@ -2,6 +2,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { orderLineDetails } from "@/lib/cart-lines";
 import { eur } from "@/lib/format";
+import { StoreClosureControl } from "./store-closure";
 import { ticketLines } from "./ticket";
 import { RESTAURANT } from "@/lib/menu";
 import { todayStrHelsinki } from "@/lib/hours";
@@ -107,6 +108,7 @@ export function DashboardView({ go }: { go: (v: string) => void }) {
           <p className={deliveryOn ? "text-xs font-black text-[#2e7d32]" : "text-xs font-black text-brick"}>
             Delivery: {deliveryOn ? "ON" : "OFF (pickup only)"}
           </p>
+          <StoreClosureControl />
           <PrimaryBtn onClick={() => go("menu.items")}>Add menu item</PrimaryBtn>
           <GhostBtn className="w-full justify-center" onClick={() => go("menu.special")}>★ Set Today's Special</GhostBtn>
           <button

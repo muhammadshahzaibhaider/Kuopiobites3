@@ -29,6 +29,7 @@ try {
   const page = await context.newPage();
   const pageErrors = [];
   page.on("pageerror", (e) => pageErrors.push(e.message));
+  let closureUntil = null;
   let confirmed = false, staff = false, cartDeletes = 0, confirmations = 0, cartReads = 0;
   let status = "placed", estimateCalls = 0, settingsPatch, signouts = 0;
   let settings = { ...DEFAULT_SETTINGS, deliveryEnabled: true, paused: false };
@@ -41,8 +42,16 @@ try {
     const fail = (status, error) => route.fulfill({ status, json: { error } });
     if (path === "/api/auth/csrf") return send({ csrfToken: "a".repeat(40) });
     if (path === "/api/auth/session") return send(req.headers()["x-session-scope"] === "staff"
-      ? { user: null, role: staff ? "manager" : null } : { user, role: null });
+      ? { user: null, role: staff ? "owner" : null } : { user, role: null });
     if (path === "/api/auth/logout") { staff = false; signouts++; return send({ ok: true }); }
+    if (path === "/api/store-closure") {
+      if (method === "PUT") {
+        const { expected, change } = req.postDataJSON();
+        assert.equal(expected, closureUntil);
+        closureUntil = change.mode === "reopen" ? null : new Date(Date.now() + change.minutes * 60_000).toISOString();
+      }
+      return send({ until: closureUntil, serverTime: Date.now() });
+    }
     if (path === "/api/settings") {
       if (method === "PUT") { settingsPatch = req.postDataJSON(); settings = { ...settings, ...settingsPatch.changes }; }
       return send(settings);
@@ -92,6 +101,19 @@ try {
   await page.getByRole("button", {name:/Resume delivery/}).waitFor();
   assert.deepEqual(settingsPatch, { previous:{deliveryEnabled:true}, changes:{deliveryEnabled:false} });
   assert.equal(settings.paused, false);
+  await page.getByRole("button", {name:"Close store", exact:true}).click();
+  await page.getByRole("button", {name:"Reopen store"}).waitFor();
+  await page.setViewportSize({ width:390, height:844 });
+  await page.goto(origin+"/order");
+  await page.getByText("Online ordering is temporarily closed", {exact:true}).filter({visible:true}).first().waitFor();
+  assert.equal(await page.getByRole("button",{name:/Pay securely/}).getAttribute("aria-disabled"),"true");
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await page.setViewportSize({ width:1280, height:900 });
+  await page.goto(origin+"/admin");
+  await page.getByRole("button", {name:"Reopen store"}).click();
+  await until(() => closureUntil === null);
+  assert.equal(settings.deliveryEnabled, false);
+  console.log("PASS: owner closure survives reload and early reopening preserves delivery pause");
   await page.getByRole("navigation", {name:"Admin sections"}).hover();
   const search = page.getByRole("textbox", { name:"Search sections" });
   await search.fill("refund");
