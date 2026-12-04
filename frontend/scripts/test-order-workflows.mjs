@@ -62,7 +62,7 @@ try {
       return confirmed ? send(ticket) : route.fulfill({status:202,json:{data:{pending:true}}});
     }
     if (path === "/api/orders/KB-browser") return send({ ...ticket, status });
-    if (path === "/api/orders/KB-browser/status") { status = req.postDataJSON().status; return send({ ...ticket, status }); }
+    if (path === "/api/orders/KB-browser/status") { const requested = req.postDataJSON().status; status = requested === "accepted" ? "preparing" : requested; return send({ ...ticket, status }); }
     if (path === "/api/orders/KB-browser/ready-time") { estimateCalls++; return fail(503, "estimate.fixtureFailure"); }
     if (path === "/api/orders") return staff ? send([{...ticket,status}]) : fail(403, "auth.forbidden");
     if (path === "/api/reservations") return fail(503, "reservations.fixtureFailure");
@@ -93,7 +93,7 @@ try {
   await alert.waitFor();
   await alert.getByRole("button", {name:/Accept/}).click();
   await until(() => estimateCalls === 1);
-  assert.equal(status, "accepted");
+  assert.equal(status, "preparing");
   await alert.waitFor({ state: "detached" });
   console.log("PASS: kitchen receives order during reservation outage and accepts despite estimate failure");
 
