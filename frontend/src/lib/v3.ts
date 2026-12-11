@@ -193,22 +193,23 @@ export const isPreorderItem = (m: MenuItem) => m.availability?.mode === "preorde
 
 /* ── pre-order Sundays (Europe/Helsinki) ── */
 export function nextPreorderSundays(s: Settings, count = 2): string[] {
-  const fmt = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Helsinki", year: "numeric", month: "2-digit", day: "2-digit" });
-  const wd = new Intl.DateTimeFormat("en-US", { timeZone: "Europe/Helsinki", weekday: "short" });
-  const now = new Date();
-  const todayStr = fmt.format(now);
+  // Use a UTC calendar date for Helsinki's local day so DST changes never
+  // shift a candidate Sunday or its cutoff into an adjacent date.
+  const today = todayStrHelsinki();
+  const calendarDay = new Date(today + "T00:00:00Z");
   const { minutes } = helsinkiNow();
+  const daysBeforeSunday = 7 - s.preorder.cutoffDay;
+  const cutoffMinutes = toMin(s.preorder.cutoffTime);
   const out: string[] = [];
-  for (let add = 1; add <= 28 && out.length < count; add++) {
-    const d = new Date(now.getTime() + add * 86400000);
-    if (wd.format(d) !== "Sun") continue;
-    const gap = (6 - s.preorder.cutoffDay + 7) % 7 || 7; // days before Sunday when cutoff hits
-    const cutoffStr = fmt.format(new Date(d.getTime() - gap * 86400000));
-    const cutoffMin = toMin(s.preorder.cutoffTime);
-    const ok =
-      todayStr < cutoffStr ||
-      (todayStr === cutoffStr && minutes < cutoffMin);
-    if (ok) out.push(fmt.format(d));
+  for (let add = 7 - calendarDay.getUTCDay(); add <= 28 && out.length < count; add += 7) {
+    const sunday = new Date(calendarDay);
+    sunday.setUTCDate(sunday.getUTCDate() + add);
+    const cutoff = new Date(sunday);
+    cutoff.setUTCDate(cutoff.getUTCDate() - daysBeforeSunday);
+    const deadline = cutoff.toISOString().slice(0, 10);
+    if (today < deadline || (today === deadline && minutes < cutoffMinutes)) {
+      out.push(sunday.toISOString().slice(0, 10));
+    }
   }
   return out;
 }
