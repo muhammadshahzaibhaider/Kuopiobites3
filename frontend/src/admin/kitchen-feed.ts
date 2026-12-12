@@ -4,7 +4,7 @@ export function kitchenFeedIsStale(lastSuccess: number | null, failed: boolean, 
 
 /** Each kitchen feed can finish even when the other one is stalled. Discard
  * reads started before a successful mutation, logout or navigation. */
-export function kitchenRead<T>(load: () => Promise<T>, publish: (value: T) => void, onFailure?: (error: unknown) => void) {
+export function kitchenRead<T>(load: (() => Promise<T>) & { reset?: () => void }, publish: (value: T) => void, onFailure?: (error: unknown) => void) {
   let generation = 0;
   let pending: Promise<void> | undefined;
   return {
@@ -24,6 +24,7 @@ export function kitchenRead<T>(load: () => Promise<T>, publish: (value: T) => vo
     },
     invalidate() {
       generation++;
+      load.reset?.();
       pending = undefined;
     },
   };

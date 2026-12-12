@@ -22,6 +22,11 @@ export const setStaffToken = (_token: string | null) => undefined;
 
 export class ApiError extends Error {}
 
+// One channel per document so the sender never receives its own signal.
+// No identity, credentials or ticket data pass between tabs.
+export const staffSessionChannel = typeof window !== "undefined" && typeof BroadcastChannel !== "undefined"
+  ? new BroadcastChannel("kb-staff-session") : null;
+
 function csrfFromCookie(): string | null {
   if (typeof document === "undefined") return null;
   const pair = document.cookie.split(";").map((part) => part.trim()).find((part) => part.startsWith(`${CSRF_COOKIE}=`));
@@ -67,6 +72,14 @@ async function request<T>(path: string, init: RequestInit, timeoutMs = REQUEST_T
       ...init,
       signal: controller.signal,
     });
+    if (response.ok && (
+      (method === "POST" && ["/api/auth/admin-login", "/api/auth/logout", "/api/auth/reset-password"].includes(path))
+      || (method === "DELETE" && path === "/api/account")
+    )) {
+      staffSessionChannel?.postMessage("changed");
+      // Logout clears cookies in the response headers even if the body stalls.
+      if (path === "/api/auth/logout") staffSessionChannel?.dispatchEvent(new MessageEvent("message"));
+    }
     // A proxy can send headers and then stall. Keep the timeout active until the JSON is read.
     const json = await response.json().catch((error: unknown) => {
       if (controller.signal.aborted) throw error;
