@@ -218,10 +218,14 @@ function AdminShell({ onLogout }: { onLogout: () => void }) {
     };
     tick();
     const id = window.setInterval(tick, 5_000);
-    document.addEventListener("visibilitychange", tick);
+    // Keep polling in the background. Only returning needs an immediate catch-up.
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") tick();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
     return () => {
       window.clearInterval(id);
-      document.removeEventListener("visibilitychange", tick);
+      document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [refreshKitchen]);
 

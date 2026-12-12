@@ -33,6 +33,9 @@ try {
   let confirmed = false, staff = false, cartDeletes = 0, confirmations = 0, cartReads = 0;
   let status = "placed", estimateCalls = 0, settingsPatch, signouts = 0;
   let ordersUnavailable = false;
+  let orderReads = 0, reservationReads = 0;
+  let holdReservations, accountReads = 0, failOnce = false;
+  let queue = [ticket];
   let settings = { ...DEFAULT_SETTINGS, deliveryEnabled: true, paused: false };
   await context.route("**/*", async (route) => {
     const req = route.request(), url = new URL(req.url());
@@ -44,6 +47,8 @@ try {
     if (path === "/api/auth/csrf") return send({ csrfToken: "a".repeat(40) });
     if (path === "/api/auth/session") return send(req.headers()["x-session-scope"] === "staff"
       ? { user: null, role: staff ? "owner" : null } : { user, role: null });
+    if (path === "/api/auth/admin-login") { staff = true; return send({ role: "owner" }); }
+    if (path === "/api/account/orders") { accountReads++; return send([{ ...ticket, id: "KB-personal" }]); }
     if (path === "/api/auth/logout") { staff = false; signouts++; return send({ ok: true }); }
     if (path === "/api/store-closure") {
       if (method === "PUT") {
@@ -66,10 +71,17 @@ try {
     if (path === "/api/orders/KB-browser/status") { const requested = req.postDataJSON().status; status = requested === "accepted" ? "preparing" : requested; return send({ ...ticket, status }); }
     if (path === "/api/orders/KB-browser/ready-time") { estimateCalls++; return fail(503, "estimate.fixtureFailure"); }
     if (path === "/api/orders") {
+      assert.equal(req.headers()["x-session-scope"], "staff");
+      orderReads++;
+      if (failOnce) { failOnce = false; return fail(503, "orders.transient"); }
       if (ordersUnavailable) return fail(503, "orders.fixtureFailure");
-      return staff ? send([{...ticket,status}]) : fail(403, "auth.forbidden");
+      return staff ? send(queue.map((row) => ({ ...row, status }))) : fail(403, "auth.forbidden");
     }
-    if (path === "/api/reservations") return fail(503, "reservations.fixtureFailure");
+    if (path === "/api/reservations") {
+      reservationReads++;
+      if (holdReservations) await holdReservations;
+      return queue.length ? fail(503, "reservations.fixtureFailure") : send([]);
+    }
     if (path === "/api/cart") { if (method === "DELETE") cartDeletes++; else cartReads++; return send([line]); }
     if (path === "/api/translations") return send({});
     if (path === "/api/analytics/report") return fail(503,"analytics.fixtureFailure");
@@ -88,13 +100,73 @@ try {
   console.log("PASS: mobile Stripe return, pending then paid, preserves the current basket");
 
   await page.setViewportSize({ width: 1280, height: 900 });
+  const customerReads = accountReads;
   await page.evaluate(() => sessionStorage.setItem("kb_admin", "1")); // old browser state
   await page.goto(origin + "/admin");
   await page.getByRole("button", { name: "Sign in to admin" }).waitFor();
-  staff = true;
+  assert.deepEqual([orderReads, reservationReads, accountReads], [0, 0, customerReads]);
+  queue = [];
+  await page.getByPlaceholder("admin", { exact: true }).fill("fixture");
+  await page.locator('input[name="admin_password"]').fill("fixture");
+  await page.getByRole("button", { name: "Sign in to admin" }).click();
+  await page.getByText(/^Orders last refreshed/).waitFor();
+  await until(() => orderReads >= 1 && reservationReads >= 1);
+  assert.equal(await page.getByRole("dialog").count(), 0);
+  const reads = () => [orderReads, reservationReads];
+  console.log("Empty kitchen startup reads (orders, reservations)", reads());
+  const initial = reads();
+  assert.deepEqual(initial, [1, 1]);
+  // Simulate backgrounding. The regular five-second timer must stay active.
+  await page.evaluate(() => {
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  const completed = ["/api/orders", "/api/reservations"].map((path) =>
+    page.waitForEvent("requestfinished", (request) => new URL(request.url()).pathname === path));
+  const start = Date.now();
+  await until(() => orderReads > initial[0] && reservationReads > initial[1]);
+  assert.ok(Date.now() - start > 3000, "hiding the tab must not cause an extra read");
+  assert.deepEqual(reads(), [2, 2]);
+  // An in-flight read is deliberately shared. Restore only after both have settled.
+  await Promise.all(completed);
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await page.evaluate(() => {
+    delete document.visibilityState;
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  const restored = Date.now();
+  await until(() => orderReads === 3 && reservationReads === 3);
+  assert.ok(Date.now() - restored < 2500, "restoring must refresh before the next tick");
+  console.log("PASS: empty kitchen continues polling both feeds");
+
+  // A cold reload used to read each feed twice even on success.
+  orderReads = reservationReads = 0;
   await page.reload();
+  await page.getByText(/^Orders last refreshed/).waitFor();
+  await until(() => reservationReads > 0);
+  await sleep(300);
+  assert.deepEqual(reads(), [1, 1]);
+  console.log("PASS: authenticated reload performs one read per feed");
+
+  queue = [ticket];
+  failOnce = true;
+  const beforeRetry = orderReads;
+  let release;
+  holdReservations = new Promise((resolve) => { release = resolve; });
+  const previous = reservationReads;
+  await page.reload();
+  await until(() => reservationReads > previous);
   const alert = page.getByRole("dialog", { name: "New order KB-browser" });
-  await alert.waitFor();
+  try {
+    await alert.waitFor({ timeout: 2500 });
+    assert.equal(orderReads - beforeRetry, 2);
+    console.log("PASS: first ticket appears while reservations are still pending");
+  } finally {
+    release();
+    holdReservations = undefined;
+  }
+  await until(() => reservationReads === previous + 2);
+  assert.equal(orderReads - beforeRetry, 2);
   await alert.getByRole("button", {name:/Accept/}).click();
   await until(() => estimateCalls === 1);
   assert.equal(status, "preparing");
@@ -132,6 +204,13 @@ try {
   await until(() => closureUntil === null);
   assert.equal(settings.deliveryEnabled, false);
   console.log("PASS: owner closure survives reload and early reopening preserves delivery pause");
+  await page.getByRole("button", { name: /KB-browser.*preparing/i }).click();
+  for (const next of ["ready", "completed"]) {
+    await page.getByRole("button", { name: next, exact: true }).filter({ visible: true }).first().click();
+    await until(() => status === next);
+  }
+  await page.getByText("KB-browser", { exact: true }).first().waitFor({ state: "hidden" });
+  console.log("PASS: accepted ticket progresses from preparing to ready and completed");
   await page.getByRole("navigation", {name:"Admin sections"}).hover();
   const search = page.getByRole("textbox", { name:"Search sections" });
   await search.fill("refund");
@@ -148,6 +227,10 @@ try {
   assert.equal(await page.getByRole("button", {name:/🛵/}).count(), 0);
   assert.deepEqual(pageErrors, []);
   console.log("PASS: delivery-only toggle, persisted staff sign-out and stale-tab gate");
+} catch (error) {
+  // Next installs an uncaught-exception handler. Fail CI even if it logs and continues.
+  process.exitCode = 1;
+  throw error;
 } finally {
   if (browser) await browser.close();
   server.closeAllConnections();
