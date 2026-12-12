@@ -10,6 +10,7 @@ import { quoteIdentity } from "./quote-identity";
 import React, {
   createContext, useCallback, useContext, useEffect, useMemo, useRef, useState,
 } from "react";
+import { ApiErrorWithStatus } from "./http";
 import { kitchenRead } from "../admin/kitchen-feed";
 import { usePathname } from "next/navigation";
 import * as api from "./api";
@@ -260,17 +261,32 @@ export function ShopProvider({ children }: { children: React.ReactNode }) {
     }
   }, [toast]);
 
+  // Only the current generation of either privileged feed may end this session.
+  function denied(error: unknown) {
+    if (!(error instanceof ApiErrorWithStatus) || ![401, 403].includes(error.status)) return false;
+    ++sessionGeneration.current;
+    clearStaffData();
+    setStaffRole(null);
+    setAdminItems([]);
+    setSettings(DEFAULT_SETTINGS);
+    setSettingsReady(false);
+    return true;
+  }
+
   const orderFeed = useMemo(() => kitchenRead(api.apiListOrders, (rows) => {
     setOrders(rows);
     setKitchenOrderRead({ lastSuccess: Date.now(), failed: false });
-  }, () => {
+  }, (error) => {
+    if (denied(error)) return;
     setKitchenOrderRead((previous) => previous.failed ? previous : { ...previous, failed: true });
   }), []);
   const [reservationLoaded, setReservationLoaded] = useState<boolean | null>(null);
   const reservationFeed = useMemo(() => kitchenRead(api.apiListReservations, (rows) => {
     setReservations(rows);
     setReservationLoaded(true);
-  }, () => setReservationLoaded((previous) => previous ?? false)), []);
+  }, (error) => {
+    if (!denied(error)) setReservationLoaded((previous) => previous ?? false);
+  }), []);
   const refreshKitchen = useCallback(async () => {
     await Promise.all([orderFeed.refresh(), reservationFeed.refresh()]);
   }, [orderFeed, reservationFeed]);
@@ -363,7 +379,11 @@ export function ShopProvider({ children }: { children: React.ReactNode }) {
       const now = Date.now();
       if (now - last < 180_000) return;
       last = now;
-      api.fetchSettings(onAdmin).then((value) => { setSettings(value); setSettingsReady(true); }).catch(() => { /* keep the last good copy */ });
+      const generation = sessionGeneration.current;
+      api.fetchSettings(onAdmin).then((value) => {
+        if (generation !== sessionGeneration.current) return;
+        setSettings(value); setSettingsReady(true);
+      }).catch(() => { /* keep the last good copy */ });
     };
     document.addEventListener("visibilitychange", sync);
     window.addEventListener("focus", sync);

@@ -83,7 +83,7 @@ async function request<T>(path: string, init: RequestInit, timeoutMs = REQUEST_T
   }
 }
 
-class ApiErrorWithStatus extends ApiError {
+export class ApiErrorWithStatus extends ApiError {
   status: number;
   constructor(message: string, status: number) {
     super(message);

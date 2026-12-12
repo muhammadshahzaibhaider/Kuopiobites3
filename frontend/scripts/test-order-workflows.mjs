@@ -32,7 +32,7 @@ try {
   let closureUntil = null;
   let confirmed = false, staff = false, cartDeletes = 0, confirmations = 0, cartReads = 0;
   let status = "placed", estimateCalls = 0, settingsPatch, signouts = 0;
-  let ordersUnavailable = false;
+  let ordersUnavailable = false, deniedPath = "";
   let orderReads = 0, reservationReads = 0;
   let holdReservations, accountReads = 0, failOnce = false;
   let queue = [ticket];
@@ -70,6 +70,7 @@ try {
     if (path === "/api/orders/KB-browser") return send({ ...ticket, status });
     if (path === "/api/orders/KB-browser/status") { const requested = req.postDataJSON().status; status = requested === "accepted" ? "preparing" : requested; return send({ ...ticket, status }); }
     if (path === "/api/orders/KB-browser/ready-time") { estimateCalls++; return fail(503, "estimate.fixtureFailure"); }
+    if (path === deniedPath) return fail(path === "/api/orders" ? 403 : 401, "auth.staffRequired");
     if (path === "/api/orders") {
       assert.equal(req.headers()["x-session-scope"], "staff");
       orderReads++;
@@ -225,6 +226,19 @@ try {
   await page.goto(origin + "/order");
   await page.getByText("Delivery is paused — pickup only for now.", {exact:true}).waitFor();
   assert.equal(await page.getByRole("button", {name:/🛵/}).count(), 0);
+  for (const path of ["/api/orders", "/api/reservations"]) {
+    staff = true;
+    status = "placed";
+    await page.goto(origin + "/admin");
+    await alert.waitFor();
+    deniedPath = path;
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    await page.getByRole("button", { name: "Sign in to admin" }).waitFor({ timeout: 7500 });
+    assert.equal(await page.getByText("KB-browser", { exact: true }).count(), 0);
+    assert.equal(await page.getByRole("dialog").count(), 0);
+    deniedPath = "";
+    console.log("PASS: staff denial clears private tickets and gates the dashboard", path);
+  }
   assert.deepEqual(pageErrors, []);
   console.log("PASS: delivery-only toggle, persisted staff sign-out and stale-tab gate");
 } catch (error) {
