@@ -49,6 +49,7 @@ try {
       ? { user: null, role: staff ? "owner" : null } : { user, role: null });
     if (path === "/api/auth/admin-login") { staff = true; return send({ role: "owner" }); }
     if (path === "/api/account/orders") { accountReads++; return send([{ ...ticket, id: "KB-personal" }]); }
+    if (path === "/api/auth/reset-password") { staff = false; return send({ ok: true }); }
     if (path === "/api/auth/logout") { staff = false; signouts++; return send({ ok: true }); }
     if (path === "/api/store-closure") {
       if (method === "PUT") {
@@ -217,15 +218,61 @@ try {
   await search.fill("refund");
   assert.match(await page.getByRole("navigation", {name:"Admin sections"}).innerText(), /refund/i);
   await search.fill("");
+  const sibling = await context.newPage();
+  await sibling.goto(origin + "/admin");
+  await sibling.getByText(/^Orders last refreshed/).waitFor();
   await page.getByRole("button", { name: "Account", exact:true }).click();
   await page.getByRole("button", { name:/Log out|Sign out/i }).click();
   await page.getByRole("button", { name:"Sign in to admin" }).waitFor();
   assert.equal(signouts,1);
+  await sibling.getByRole("button", { name: "Sign in to admin" }).waitFor({ timeout: 3000 });
+  await sibling.close();
+  console.log("PASS: sign-out in one tab gates the other dashboard before its next poll");
   await page.reload();
   await page.getByRole("button", {name:"Sign in to admin"}).waitFor();
   await page.goto(origin + "/order");
   await page.getByText("Delivery is paused — pickup only for now.", {exact:true}).waitFor();
   assert.equal(await page.getByRole("button", {name:/🛵/}).count(), 0);
+  staff = true;
+  await page.goto(origin + "/admin");
+  await page.getByText(/^Orders last refreshed/).waitFor();
+  await page.route("**/api/auth/logout", (route) => route.fulfill({ status: 200, body: "{" }), { times: 1 });
+  await page.getByRole("button", { name: "Account", exact:true }).click();
+  await page.getByRole("button", { name:/Log out|Sign out/i }).click();
+  await page.getByRole("button", { name:"Sign in to admin" }).waitFor({ timeout: 3000 });
+  console.log("PASS: confirmed logout gates the sender even if the response body is incomplete");
+  await page.reload();
+  await page.getByText(/^Orders last refreshed/).waitFor();
+  await page.evaluate(() => {
+    const json = Response.prototype.json;
+    Response.prototype.json = async function () {
+      if (this.url.endsWith("/api/auth/logout")) {
+        await new Promise(resolve => { window.finishLogout = resolve; });
+      }
+      return json.call(this);
+    };
+  });
+  await page.getByRole("button", { name: "Account", exact:true }).click();
+  await page.getByRole("button", { name:/Log out|Sign out/i }).click();
+  await page.getByPlaceholder("admin", { exact: true }).fill("fixture");
+  await page.locator('input[name="admin_password"]').fill("fixture");
+  await page.getByRole("button", { name: "Sign in to admin" }).click();
+  await page.getByText(/^Orders last refreshed/).waitFor();
+  await page.evaluate(() => window.finishLogout());
+  const afterLogin = orderReads;
+  await until(() => orderReads > afterLogin);
+  assert.equal(await page.getByText(/^Orders last refreshed/).count(), 1);
+  console.log("PASS: delayed logout completion cannot terminate a subsequent login");
+  const kitchen = await context.newPage();
+  await kitchen.goto(origin + "/admin");
+  await kitchen.getByText(/^Orders last refreshed/).waitFor();
+  await page.goto(origin + "/auth/reset?code=fixture");
+  await page.getByPlaceholder("New password", { exact: true }).fill("FixtureOnly2026");
+  await page.getByPlaceholder("Confirm new password").fill("FixtureOnly2026");
+  await page.getByRole("button", { name: "Update password" }).click();
+  await kitchen.getByRole("button", { name: "Sign in to admin" }).waitFor({ timeout: 3000 });
+  await kitchen.close();
+  console.log("PASS: password reset gates a sibling dashboard");
   for (const path of ["/api/orders", "/api/reservations"]) {
     staff = true;
     status = "placed";
