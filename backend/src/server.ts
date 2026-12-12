@@ -1,3 +1,4 @@
+import { kitchenResponse } from "./kitchen-stream";
 import { isDeepStrictEqual } from "node:util";
 import express, { type NextFunction, type Request, type Response } from "express";
 import cors from "cors";
@@ -736,11 +737,11 @@ function withStatus(order: Order) {
   return { ...order, status: orderStatus(order) };
 }
 
-app.get("/api/orders", requireStaff("kitchen"), wrap(async (_req, res) => {
+app.get("/api/orders", requireStaff("kitchen"), wrap((req, res) => kitchenResponse(req, res, async () => {
   const orders = await listOrders(300, true);
-  ok(res, orders.filter(order => order.paymentStatus === "paid" || order.paymentStatus === "refunded")
-    .map(withStatus));
-}));
+  return orders.filter(order => order.paymentStatus === "paid" || order.paymentStatus === "refunded")
+    .map(withStatus);
+})));
 
 app.get("/api/orders/:id", wrap(async (req, res) => {
   const id = paramId.parse(req.params.id);
@@ -934,15 +935,15 @@ app.post("/api/reservations", resvLimiter, wrap(async (req, res) => {
   ok(res, reservation, 201);
 }));
 
-app.get("/api/reservations", requireStaff("kitchen"), wrap(async (_req, res) => {
+app.get("/api/reservations", requireStaff("kitchen"), wrap((req, res) => kitchenResponse(req, res, async () => {
   const { data, error } = await supabaseDb.from("reservations").select("*").order("created_at", { ascending: false }).limit(300);
   if (error) throw error;
-  ok(res, (data ?? []).map((row) => ({
+  return (data ?? []).map((row) => ({
     id: row.id, date: row.date, time: row.time, party: row.party_size,
     name: row.contact_name, phone: row.contact_phone, email: row.contact_email ?? undefined,
     note: row.note ?? undefined, status: row.status, createdAt: Date.parse(row.created_at),
-  })));
-}));
+  }));
+})));
 
 app.patch("/api/reservations/:id", requireStaff("kitchen"), wrap(async (req, res) => {
   const id = paramId.parse(req.params.id);

@@ -103,9 +103,16 @@ export async function readAuth(req: Request, res: Response, next: NextFunction):
   if (!accessToken && !refreshToken) return next();
 
   try {
-    let user = accessToken ? (await db.auth.getUser(accessToken)).data.user : null;
+    // A staff auth outage must not look like a revoked kitchen session.
+    const unavailable = (error: { status?: number } | null) =>
+      requestedScope === "staff" && req.method === "GET" && ["/api/orders", "/api/reservations"].includes(req.path)
+      && error && ![400, 401, 403].includes(error.status ?? 0);
+    const lookup = accessToken ? await db.auth.getUser(accessToken) : null;
+    if (unavailable(lookup?.error ?? null)) return void res.status(503).json({ error: "auth.unavailable" });
+    let user = lookup?.data.user ?? null;
     if (!user && refreshToken) {
       const { data, error } = await authClient().auth.refreshSession({ refresh_token: refreshToken });
+      if (unavailable(error)) return void res.status(503).json({ error: "auth.unavailable" });
       if (!error && data.session && data.user) {
         const remembered = cookieValue(req, "kb_remember") !== "0";
         setSessionCookie(res, requestedScope, data.session.access_token, data.session.refresh_token, remembered);
