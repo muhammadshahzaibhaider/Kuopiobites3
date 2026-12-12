@@ -4,6 +4,7 @@ import { AnimatePresence, motion } from "framer-motion";
 import { cx } from "@/lib/format";
 import { useLang } from "@/lib/i18n";
 import { OrderFeedbackInbox } from "@/admin/order-feedback";
+import { kitchenFeedIsStale } from "@/admin/kitchen-feed";
 import { useShop, useTick } from "@/lib/store";
 import { Ic } from "@/admin/icons";
 import { Pill, useLocal } from "@/admin/ui";
@@ -196,9 +197,15 @@ function AdminShell({ onLogout }: { onLogout: () => void }) {
   const [alertQueue, setAlertQueue] = useState<Order[]>([]);
   const deferredAlerts = useRef(new Set<string>());
   const firstSeenAt = useRef<Map<string, number>>(new Map());
-  const { orders, orderStatus, refreshKitchen } = useShop();
+  const { orders, orderStatus, refreshKitchen, kitchenOrderRead } = useShop();
   const { lang, setLang, t } = useLang();
   useTick(4000);
+  const { lastSuccess, failed } = kitchenOrderRead;
+  const kitchenStale = kitchenFeedIsStale(lastSuccess, failed, Date.now());
+  const lastKitchenRefresh = lastSuccess === null ? null : new Intl.DateTimeFormat(
+    lang === "fi" ? "fi-FI" : "en-GB",
+    { timeStyle: "medium", timeZone: "Europe/Helsinki" },
+  ).format(lastSuccess);
 
   const isPaid = (o: Order) => o.paymentStatus === "paid" || o.paymentStatus === "demo_paid";
   const isOpenTicket = isOpenOrderTicket;
@@ -510,6 +517,20 @@ function AdminShell({ onLogout }: { onLogout: () => void }) {
             </div>
           </div>
         </header>
+
+        <div className={cx("border-b px-3 py-2 text-xs font-bold sm:px-4",
+          kitchenStale ? "border-brick/25 bg-brick/10 text-brick" : "border-cherry/10 bg-cream text-cherry/70")}>
+          <span role="status">
+            {kitchenStale
+              ? (lang === "fi" ? "Tilauslista ei päivity. Odotetaan yhteyden palautumista." : "Order feed is out of date. Waiting to reconnect.")
+              : lastKitchenRefresh === null
+                ? (lang === "fi" ? "Ladataan tilauksia…" : "Connecting to the order feed…")
+                : null}
+          </span>
+          {lastKitchenRefresh !== null && <span className={kitchenStale ? "ms-2" : undefined}>
+            {lang === "fi" ? "Viimeisin tilauspäivitys" : "Orders last refreshed"}{" "}{lastKitchenRefresh}
+          </span>}
+        </div>
 
         {/* tab chips */}
         <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto border-b border-cherry/10 bg-cream px-3 py-2 sm:px-4">
