@@ -1,6 +1,6 @@
 "use client";
 import { AnimatePresence, motion } from "framer-motion";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { cx, eur, fmtDate } from "@/lib/format";
 import { useLang } from "@/lib/i18n";
 import { MENU } from "@/lib/menu";
@@ -15,15 +15,28 @@ export default function PreorderSheet({ item, onClose }: { item: MenuItem | null
   const { settings, addLine, toast } = useShop();
   const { t, dayName, lang } = useLang();
   const sundays = nextPreorderSundays(settings, 3);
-  const [date, setDate] = useState<string>(sundays[0] ?? "");
-  const [time, setTime] = useState<string>("");
+  const [selection, setSelection] = useState({ date: "", time: "" });
+  const [, refreshClock] = useState(0);
   const [qty, setQty] = useState(1);
   const [extraPuri, setExtraPuri] = useState(0);
   const dialogRef = useRef<HTMLDivElement>(null);
-  useModalA11y(!!item, onClose, dialogRef);
+  const open = Boolean(item);
+  useModalA11y(open, onClose, dialogRef);
+  useEffect(() => {
+    if (!open) return;
+    const refresh = () => refreshClock(Date.now());
+    const id = window.setInterval(refresh, 1000);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [open]);
 
   if (!item) return null;
   const pre = settings.preorder;
+  const date = sundays.includes(selection.date) ? selection.date : sundays[0] ?? "";
+  const time = selection.date === date && pre.slots.includes(selection.time) ? selection.time : "";
   const extraItem = MENU.find((m) => m.name === "Extra Puri");
   const unit = item.prices[0].value;
   const deal = itemDeal(settings, item, unit);
@@ -81,7 +94,7 @@ export default function PreorderSheet({ item, onClose }: { item: MenuItem | null
                 <p className="text-xs font-black uppercase text-cherry/60">{t("pre.next")}</p>
                 <div className="mt-2 flex flex-wrap gap-2">
                   {sundays.map((d) => (
-                    <button key={d} onClick={() => { setDate(d); setTime(""); }} className={cx("min-h-[44px] rounded-full border-2 px-4 text-sm font-black", date === d ? "border-cherry-bright bg-cherry-bright text-cream" : "border-cherry/20 text-cherry")}>
+                    <button key={d} type="button" aria-pressed={date === d} onClick={() => setSelection({ date: d, time: "" })} className={cx("min-h-[44px] rounded-full border-2 px-4 text-sm font-black", date === d ? "border-cherry-bright bg-cherry-bright text-cream" : "border-cherry/20 text-cherry")}>
                       {fmtDate(d)}
                     </button>
                   ))}
@@ -92,7 +105,7 @@ export default function PreorderSheet({ item, onClose }: { item: MenuItem | null
                 <p className="text-xs font-black uppercase text-cherry/60">{t("pre.slot")}</p>
                 <div className="mt-2 flex flex-wrap gap-2">
                   {pre.slots.map((s) => (
-                    <button key={s} onClick={() => setTime(s)} className={cx("min-h-[44px] rounded-full border-2 px-4 text-sm font-black tabular-nums", time === s ? "border-cherry-bright bg-cherry-bright text-cream" : "border-cherry/20 text-cherry")}>
+                    <button key={s} type="button" aria-pressed={time === s} onClick={() => setSelection({ date, time: s })} className={cx("min-h-[44px] rounded-full border-2 px-4 text-sm font-black tabular-nums", time === s ? "border-cherry-bright bg-cherry-bright text-cream" : "border-cherry/20 text-cherry")}>
                       {s}
                     </button>
                   ))}
@@ -115,6 +128,12 @@ export default function PreorderSheet({ item, onClose }: { item: MenuItem | null
               <button
                 disabled={!valid}
                 onClick={() => {
+                  if (!valid) return;
+                  if (!nextPreorderSundays(settings, 3).includes(date)) {
+                    setSelection({ date: "", time: "" });
+                    toast(t("pre.errCutoff"), "err");
+                    return;
+                  }
                   const po = { date, time };
                   addLine({ itemId: item.id, name: item.name, variantLabel: item.prices[0]?.label ?? "", qty, unitPrice: unit, options: [], preorder: po });
                   if (extraPuri > 0 && extraItem)
