@@ -10,7 +10,7 @@ import { quoteIdentity } from "./quote-identity";
 import React, {
   createContext, useCallback, useContext, useEffect, useMemo, useRef, useState,
 } from "react";
-import { ApiErrorWithStatus, staffSessionChannel } from "./http";
+import { ApiErrorWithStatus, kitchenReaderId, staffSessionChannel } from "./http";
 import { kitchenStream } from "../admin/kitchen-stream";
 import { kitchenRead } from "../admin/kitchen-feed";
 import { usePathname } from "next/navigation";
@@ -270,7 +270,7 @@ export function ShopProvider({ children }: { children: React.ReactNode }) {
     return true;
   }
 
-  const orderFeed = useMemo(() => kitchenRead(kitchenStream("/api/orders", api.apiListOrders, feedError), (rows) => {
+  const orderFeed = useMemo(() => kitchenRead(kitchenStream("/api/orders", api.apiListOrders, feedError, kitchenReaderId), (rows) => {
     setOrders(rows);
     setKitchenOrderRead({ lastSuccess: Date.now(), failed: false });
   }, (error) => {
@@ -278,7 +278,7 @@ export function ShopProvider({ children }: { children: React.ReactNode }) {
     setKitchenOrderRead((previous) => previous.failed ? previous : { ...previous, failed: true });
   }), []);
   const [reservationLoaded, setReservationLoaded] = useState<boolean | null>(null);
-  const reservationFeed = useMemo(() => kitchenRead(kitchenStream("/api/reservations", api.apiListReservations, feedError), (rows) => {
+  const reservationFeed = useMemo(() => kitchenRead(kitchenStream("/api/reservations", api.apiListReservations, feedError, kitchenReaderId), (rows) => {
     setReservations(rows);
     setReservationLoaded(true);
   }, (error) => {

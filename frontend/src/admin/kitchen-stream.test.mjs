@@ -5,17 +5,19 @@ import { kitchenRead } from "./kitchen-feed.ts";
 
 function fixture(t, reply, protocol = "h2") {
   t.mock.method(performance, "getEntriesByType", () => [{ nextHopProtocol: protocol }]);
+  const readerId = crypto.randomUUID();
   let now = 0, opens = 0, polls = 0;
   t.mock.method(Date, "now", () => now);
   t.mock.method(globalThis, "fetch", async (path, init) => {
     assert.equal(path, "/api/orders");
+    assert.equal(init.headers["x-kitchen-reader"], readerId);
     assert.equal(init.cache, "no-store");
     assert.equal(init.credentials, "include");
     assert.equal(init.headers["x-session-scope"], "staff");
     return reply(++opens, init.signal);
   });
   const load = kitchenStream("/api/orders", async () => { polls++; return ["reconciled"]; },
-    (status) => Object.assign(new Error("HTTP"), { status }));
+    (status) => Object.assign(new Error("HTTP"), { status }), readerId);
   return { load, counts: () => [opens, polls], advance: (ms = 5000) => { now += ms; } };
 }
 function lines(parts) {

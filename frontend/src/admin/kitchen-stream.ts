@@ -1,7 +1,7 @@
 // The dashboard's existing five-second timer asks for one authoritative snapshot
 // per tick. No second scheduler, persisted rows or cross-tab ticket sharing.
 export function kitchenStream<T>(
-  path: string, poll: () => Promise<T[]>, httpError: (status: number) => Error,
+  path: string, poll: () => Promise<T[]>, httpError: (status: number) => Error, readerId: string | undefined,
 ) {
   type Session = {
     controller: AbortController;
@@ -17,7 +17,7 @@ export function kitchenStream<T>(
   }
   async function read(): Promise<T[]> {
     const now = Date.now();
-    if (now < retryAfter || typeof BroadcastChannel === "undefined" || typeof TextDecoderStream === "undefined") return poll();
+    if (!readerId || now < retryAfter || typeof BroadcastChannel === "undefined" || typeof TextDecoderStream === "undefined") return poll();
     // Two long requests per tab can starve order actions on HTTP/1.1.
     const navigation = performance.getEntriesByType("navigation")[0] as PerformanceNavigationTiming | undefined;
     if (!["h2", "h3"].includes(navigation?.nextHopProtocol ?? "")) return poll();
@@ -30,7 +30,7 @@ export function kitchenStream<T>(
       if (!session.reader) {
         const response = await fetch(path, {
           credentials: "include", cache: "no-store", signal: session.controller.signal,
-          headers: { accept: "application/x-ndjson", "x-session-scope": "staff" },
+          headers: { accept: "application/x-ndjson", "x-session-scope": "staff", "x-kitchen-reader": readerId },
         });
         if (!response.ok) {
           status = response.status;

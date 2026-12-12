@@ -6,10 +6,11 @@ const require = createRequire(import.meta.url);
 Object.assign(process.env, { VERCEL: "1", NODE_ENV: "test", SUPABASE_URL: "http://127.0.0.1:1", SUPABASE_SERVICE_ROLE_KEY: "fixture-only" });
 const { db } = require("../src/supabase.ts");
 let active = true, checks = 0, reads = 0;
-db.auth.getUser = async () => { checks++; return {data: {user: {id: "staff"}}}; };
+db.auth.getUser = async (token) => { checks++; return {data: {user: {id: token === "other" ? "other" : "staff"}}}; };
 db.from = (table) => {
-  const query = { select: () => query, eq: () => query, order: () => query,
-    maybeSingle: async () => ({data: active ? {id:"staff",role:"kitchen",active} : null}),
+  let id = "staff";
+  const query = { select: () => query, eq: (_, value) => { id = value; return query; }, order: () => query,
+    maybeSingle: async () => ({data: active ? {id,role:"kitchen",active} : null}),
     limit: async () => { reads++; return {data: []}; } };
   return query;
 };
@@ -24,7 +25,7 @@ require.cache[require.resolve("../src/supabase-orders.ts")].exports = {
   },
 };
 let server, origin;
-const headers = {cookie:"kb_staff_session=fixture","x-session-scope":"staff",accept:"application/x-ndjson"};
+const headers = {"x-kitchen-reader":crypto.randomUUID(),cookie:"kb_staff_session=fixture","x-session-scope":"staff",accept:"application/x-ndjson"};
 before(async () => {
   server = require("../src/server.ts").default.listen(0, "127.0.0.1");
   await new Promise(resolve => server.once("listening", resolve));
@@ -46,6 +47,30 @@ test("anonymous denial, ordinary JSON compatibility and private paid-order snaps
   const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
   assert.deepEqual(JSON.parse((await reader.read()).value).data, expected.data);
   await reader.cancel();
+});
+
+test("JSON recovery closes only the matching upstream even when a proxy ignores disconnects", async () => {
+  const url = origin + "/api/orders";
+  const other = { ...headers, "x-kitchen-reader": crypto.randomUUID() };
+  const first = await fetch(url, { headers });
+  const reader = first.body.pipeThrough(new TextDecoderStream()).getReader();
+  assert.equal(JSON.parse((await reader.read()).value).seq, 0);
+  const unaffected = await Promise.all([
+    fetch(url, { headers: other }),
+    fetch(origin + "/api/reservations", { headers }),
+    fetch(url, { headers: { ...headers, cookie: "kb_staff_session=other" } }),
+  ].map(async response => {
+    const stream = (await response).body.pipeThrough(new TextDecoderStream()).getReader();
+    assert.equal(JSON.parse((await stream.read()).value).seq, 0);
+    return stream;
+  }));
+  const poll = await fetch(url, { headers: { ...headers, accept: "application/json" } });
+  assert.equal((await poll.json()).data.length, 2);
+  assert.equal((await reader.read()).done, true);
+  for (const stream of unaffected) {
+    assert.equal(JSON.parse((await stream.read()).value).seq, 1);
+    await stream.cancel();
+  }
 });
 
 test("role removal stops the next reservation snapshot and disconnected orders stay stopped", async () => {

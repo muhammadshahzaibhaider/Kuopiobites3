@@ -27,6 +27,9 @@ export class ApiError extends Error {}
 export const staffSessionChannel = typeof window !== "undefined" && typeof BroadcastChannel !== "undefined"
   ? new BroadcastChannel("kb-staff-session") : null;
 
+// Ephemeral cancellation key, scoped to this document. Never used for auth.
+export const kitchenReaderId = typeof window === "undefined" ? undefined : window.crypto?.randomUUID?.();
+
 function csrfFromCookie(): string | null {
   if (typeof document === "undefined") return null;
   const pair = document.cookie.split(";").map((part) => part.trim()).find((part) => part.startsWith(`${CSRF_COOKIE}=`));
@@ -112,6 +115,9 @@ export async function api<T>(
   const headers: Record<string, string> = { accept: "application/json" };
   if (opts.body !== undefined) headers["content-type"] = "application/json";
   if (opts.staff) headers["x-session-scope"] = "staff";
+  if (kitchenReaderId && opts.staff && method === "GET" && ["/api/orders", "/api/reservations"].includes(path)) {
+    headers["x-kitchen-reader"] = kitchenReaderId;
+  }
   let retries = 1;
   while (true) {
     if (!["GET", "HEAD", "OPTIONS"].includes(method)) headers["x-csrf-token"] = await csrfHeader();

@@ -5,6 +5,9 @@ import { db } from "./supabase";
 
 // Limit additional background work even when a proxy does not forward disconnects.
 const connections = new Map<string, number>();
+// A proxy can keep the upstream connection alive after the browser cancels.
+// A replacement GET from that same staff member, document and feed supersedes it.
+const readers = new Map<string, () => void>();
 const interval = 5_000;
 const frames = 12;
 
@@ -13,7 +16,11 @@ export async function kitchenResponse(req: Request, res: Response, snapshot: () 
   const auth = currentAuth(req);
   const token = (req as Request & { accessToken?: string }).accessToken;
   res.vary("Accept");
-  if (req.method !== "GET" || req.get("Accept") !== "application/x-ndjson" ||
+  const reader = req.get("X-Kitchen-Reader");
+  const key = req.method === "GET" && auth?.role && reader && /^[a-f0-9-]{36}$/.test(reader)
+    ? JSON.stringify([auth.sub, req.path, reader]) : undefined;
+  if (key) readers.get(key)?.();
+  if (!key || req.get("Accept") !== "application/x-ndjson" ||
       !auth?.role || !token || (connections.get(auth.sub) ?? 0) >= 6) {
     return res.json({ data: await snapshot() });
   }
@@ -22,7 +29,12 @@ export async function kitchenResponse(req: Request, res: Response, snapshot: () 
   const controller = new AbortController();
   const stop = () => controller.abort();
   res.once("close", stop);
-  const deadline = setTimeout(() => { stop(); res.end(); }, frames * interval);
+  const finish = () => {
+    stop();
+    if (!res.writableEnded && !res.destroyed) res.end();
+  };
+  readers.set(key, finish);
+  const deadline = setTimeout(finish, frames * interval);
   const start = Date.now();
   try {
     res.set("Content-Type", "application/x-ndjson");
@@ -59,6 +71,7 @@ export async function kitchenResponse(req: Request, res: Response, snapshot: () 
     }
   } finally {
     clearTimeout(deadline);
+    if (readers.get(key) === finish) readers.delete(key);
     res.off("close", stop);
     const remaining = (connections.get(id) ?? 1) - 1;
     if (remaining) connections.set(id, remaining);
