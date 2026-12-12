@@ -32,6 +32,7 @@ try {
   let closureUntil = null;
   let confirmed = false, staff = false, cartDeletes = 0, confirmations = 0, cartReads = 0;
   let status = "placed", estimateCalls = 0, settingsPatch, signouts = 0;
+  let ordersUnavailable = false;
   let settings = { ...DEFAULT_SETTINGS, deliveryEnabled: true, paused: false };
   await context.route("**/*", async (route) => {
     const req = route.request(), url = new URL(req.url());
@@ -64,7 +65,10 @@ try {
     if (path === "/api/orders/KB-browser") return send({ ...ticket, status });
     if (path === "/api/orders/KB-browser/status") { const requested = req.postDataJSON().status; status = requested === "accepted" ? "preparing" : requested; return send({ ...ticket, status }); }
     if (path === "/api/orders/KB-browser/ready-time") { estimateCalls++; return fail(503, "estimate.fixtureFailure"); }
-    if (path === "/api/orders") return staff ? send([{...ticket,status}]) : fail(403, "auth.forbidden");
+    if (path === "/api/orders") {
+      if (ordersUnavailable) return fail(503, "orders.fixtureFailure");
+      return staff ? send([{...ticket,status}]) : fail(403, "auth.forbidden");
+    }
     if (path === "/api/reservations") return fail(503, "reservations.fixtureFailure");
     if (path === "/api/cart") { if (method === "DELETE") cartDeletes++; else cartReads++; return send([line]); }
     if (path === "/api/translations") return send({});
@@ -96,6 +100,20 @@ try {
   assert.equal(status, "preparing");
   await alert.waitFor({ state: "detached" });
   console.log("PASS: kitchen receives order during reservation outage and accepts despite estimate failure");
+
+  const lastRefresh = page.getByText(/^Orders last refreshed/);
+  const warning = page.getByText(/^Order feed is out of date/);
+  await lastRefresh.waitFor();
+  assert.equal(await warning.count(), 0);
+  ordersUnavailable = true;
+  await warning.waitFor({ timeout: 8000 });
+  await lastRefresh.waitFor();
+  await page.getByText("KB-browser", { exact: true }).first().waitFor();
+  ordersUnavailable = false;
+  await warning.waitFor({ state: "detached", timeout: 8000 });
+  await lastRefresh.waitFor();
+  assert.equal(await alert.count(), 0);
+  console.log("PASS: order outage shows a warning and retains the last ticket, then clears on recovery");
 
   await page.getByRole("button", {name:/Pause delivery only/}).click();
   await page.getByRole("button", {name:/Resume delivery/}).waitFor();

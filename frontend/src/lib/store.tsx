@@ -114,6 +114,7 @@ interface ShopCtx {
   setReservationStatus: (id: string, s: "accepted" | "declined") => Promise<boolean>;
 
   /** Staff-only: refresh live tickets without reloading the whole catalogue. */
+  kitchenOrderRead: { lastSuccess: number | null; failed: boolean };
   refreshKitchen: () => Promise<void>;
   toasts: Toast[];
   toast: (msg: string, kind?: "ok" | "err") => void;
@@ -168,6 +169,7 @@ export function ShopProvider({ children }: { children: React.ReactNode }) {
   const [cart, setCart] = useState<CartLine[]>([]);
 
   const [orders, setOrders] = useState<Order[]>([]);
+  const [kitchenOrderRead, setKitchenOrderRead] = useState<ShopCtx["kitchenOrderRead"]>({ lastSuccess: null, failed: false });
   const [users, setUsers] = useState<User[]>([]);
   const [reservations, setReservations] = useState<Reservation[]>([]);
   const [cartOpen, setCartOpen] = useState(false);
@@ -256,7 +258,12 @@ export function ShopProvider({ children }: { children: React.ReactNode }) {
     }
   }, [toast]);
 
-  const orderFeed = useMemo(() => kitchenRead(api.apiListOrders, setOrders), []);
+  const orderFeed = useMemo(() => kitchenRead(api.apiListOrders, (rows) => {
+    setOrders(rows);
+    setKitchenOrderRead({ lastSuccess: Date.now(), failed: false });
+  }, () => {
+    setKitchenOrderRead((previous) => previous.failed ? previous : { ...previous, failed: true });
+  }), []);
   const reservationFeed = useMemo(() => kitchenRead(api.apiListReservations, setReservations), []);
   const refreshKitchen = useCallback(async () => {
     await Promise.all([orderFeed.refresh(), reservationFeed.refresh()]);
@@ -265,6 +272,7 @@ export function ShopProvider({ children }: { children: React.ReactNode }) {
     ++sessionGeneration.current;
     orderFeed.invalidate();
     reservationFeed.invalidate();
+    setKitchenOrderRead({ lastSuccess: null, failed: false });
   }, [onAdmin, orderFeed, reservationFeed]);
 
   /* ── boot: hydrate everything from the backend ── */
@@ -431,6 +439,7 @@ export function ShopProvider({ children }: { children: React.ReactNode }) {
     ++sessionGeneration.current;
     orderFeed.invalidate();
     reservationFeed.invalidate();
+    setKitchenOrderRead({ lastSuccess: null, failed: false });
     setStaffRole(null); setOrders([]); setReservations([]); setUsers([]);
   };
 
@@ -823,7 +832,7 @@ export function ShopProvider({ children }: { children: React.ReactNode }) {
     pulse, priceCart, serverPricing, invalidatePricing, cartIssuesDismissed, dismissCartIssues,
     orders, startCheckout, placeOrder, setOrderStatus, setOrderReadyTime, refundOrder, orderStatus,
     reservations, addReservation, cancelReservation, setReservationStatus,
-    toasts, toast, logAudit, refresh, refreshKitchen,
+    toasts, toast, logAudit, refresh, refreshKitchen, kitchenOrderRead,
   };
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }
