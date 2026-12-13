@@ -119,12 +119,14 @@ export function MobileCTA() {
     >
       <div className="flex gap-3">
         <Link
+          prefetch={false}
           href="/order"
           className="min-h-[48px] flex-1 rounded-full bg-cherry-bright text-center font-black leading-[48px] text-cream shadow-lift active:scale-[0.98]"
         >
           {t("cta.order")}
         </Link>
         <Link
+          prefetch={false}
           href="/dining"
           className="min-h-[48px] flex-1 rounded-full border-2 border-cherry text-center font-black leading-[44px] text-cherry active:scale-[0.98]"
         >
