@@ -2,6 +2,7 @@
 import { AnimatePresence, motion } from "framer-motion";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { useLang } from "@/lib/i18n";
 import { useShop } from "@/lib/store";
 
 /* Shown whenever a guest tries something that belongs to an account
@@ -11,6 +12,7 @@ import { useShop } from "@/lib/store";
    cream card and cherry pill buttons. */
 export default function LoginGate() {
   const { loginGate, closeLoginGate } = useShop();
+  const { t } = useLang();
   const pathname = usePathname();
   const next = pathname && pathname !== "/" && !pathname.startsWith("/login") && !pathname.startsWith("/signup") ? pathname : undefined;
   const loginHref = next ? `/login?next=${encodeURIComponent(next)}` : "/login";
@@ -26,7 +28,7 @@ export default function LoginGate() {
           onClick={closeLoginGate}
           role="dialog"
           aria-modal="true"
-          aria-label="Log in to continue"
+          aria-label={t("cart.signIn")}
         >
           <motion.div
             className="w-full max-w-md rounded-3xl bg-cream p-6 shadow-lift"
@@ -36,13 +38,12 @@ export default function LoginGate() {
             onClick={(e) => e.stopPropagation()}
           >
             <p className="font-display text-xs font-black uppercase tracking-[0.25em] text-gold-deep">
-              almost there
+              {t("order.kicker")}
             </p>
-            <h3 className="mt-1 font-display text-2xl font-black text-cherry">Log in to keep going</h3>
+            <h3 className="mt-1 font-display text-2xl font-black text-cherry">{t("cart.signIn")}</h3>
             <div className="gold-rule mt-3 w-20" />
             <p className="mt-3 text-sm text-cherry/70">
-              Please log in or create an account to add items to your cart, save favorites and check out.
-              Your pick is remembered and will be added right after you sign in.
+              {t("cart.loginHint")}
             </p>
             <div className="mt-5 flex flex-col gap-2 sm:flex-row">
               <Link
@@ -50,14 +51,14 @@ export default function LoginGate() {
                 onClick={closeLoginGate}
                 className="inline-flex min-h-[44px] flex-1 items-center justify-center rounded-full bg-cherry-bright px-6 font-black text-cream hover:bg-cherry"
               >
-                Log in
+                {t("nav.signin")}
               </Link>
               <Link
                 href={signupHref}
                 onClick={closeLoginGate}
                 className="inline-flex min-h-[44px] flex-1 items-center justify-center rounded-full border-2 border-cherry px-6 font-black text-cherry hover:bg-cherry hover:text-cream"
               >
-                Sign up
+                {t("cart.register")}
               </Link>
             </div>
             <button
@@ -65,7 +66,7 @@ export default function LoginGate() {
               onClick={closeLoginGate}
               className="mt-3 min-h-[44px] w-full text-center text-sm font-black text-cherry/60 underline underline-offset-4 hover:text-cherry"
             >
-              Keep browsing
+              {t("cart.continue")}
             </button>
           </motion.div>
         </motion.div>

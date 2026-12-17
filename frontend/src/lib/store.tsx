@@ -10,7 +10,7 @@ import { quoteIdentity } from "./quote-identity";
 import React, {
   createContext, useCallback, useContext, useEffect, useMemo, useRef, useState,
 } from "react";
-import { ApiErrorWithStatus, kitchenReaderId, staffSessionChannel } from "./http";
+import { ApiErrorWithStatus, bindCustomer, listenCustomerChange, notifyCustomerChange, kitchenReaderId, staffSessionChannel } from "./http";
 import { kitchenStream } from "../admin/kitchen-stream";
 import { kitchenRead } from "../admin/kitchen-feed";
 import { usePathname } from "next/navigation";
@@ -18,7 +18,12 @@ import * as api from "./api";
 import { DEFAULT_SETTINGS } from "./hours";
 import { uid } from "./format";
 import { hydrateMenu } from "./menuStore";
-import { sanitizeCartLines } from "./cart-lines";
+import { cartKey, selectionOf } from "./cart-identity";
+import { quotedLine } from "./cart-lines";
+import {
+  claimPending, clearLegacy, clearPending, clearReview, groupLines, legacyRows, pendingActions,
+  queueAction, readReview, recordReview, saveLegacy, verifiedRows, verifyAdded, type Review,
+} from "./cart-recovery";
 import { hydrateTranslations } from "./i18n";
 import { CATEGORIES as BASE_CATS, MENU as BASE_ITEMS } from "./menu";
 import { trDesc, trName } from "./v3";
@@ -26,6 +31,8 @@ import type {
   CartLine, Category, Lang, MenuItem, Order, OrderStatus, Overrides, Reservation, Settings, User,
 } from "./types";
 
+type Picked = Omit<CartLine, "key">;
+type Receipt = { owner: string; items: { key: string; qty: number }[] };
 export interface Toast { id: string; msg: string; kind: "ok" | "err" }
 
 interface ShopCtx {
@@ -69,7 +76,15 @@ interface ShopCtx {
   staffRole: string | null;
 
   cart: CartLine[];
-  addLine: (l: Omit<CartLine, "key">) => void;
+  addLine: (line: Picked, ...extras: Picked[]) => void;
+  cartBusy: boolean;
+  receipt: Receipt | null;
+  dismissReceipt: () => void;
+  cartError: boolean;
+  cartOffline: boolean;
+  review: Review | null;
+  acceptSaved: () => void;
+  priceFailed: boolean;
   setQty: (key: string, qty: number) => void;
   removeLine: (key: string) => void;
   clearCart: () => void;
@@ -85,7 +100,7 @@ interface ShopCtx {
   cartSubtotal: number;
   pulse: number;
   invalidatePricing: () => void;
-  priceCart: (type: "pickup" | "delivery", code?: string, address?: string, lang?: Lang) => Promise<void>;
+  priceCart: (type: "pickup" | "delivery", code?: string, address?: string, lang?: Lang, reward?: boolean) => Promise<void>;
   serverPricing: {
     requestKey: string;
     total: number; subtotal: number; deliveryFee: number; vat: number;
@@ -133,28 +148,21 @@ export function useShop(): ShopCtx {
 
 const GUEST_FAVORITES_KEY = "kb_guest_favorites";
 const LEGACY_CART_KEY = "kb_cart";
-const PENDING_ACTION_KEY = "kb_pending_action";
+
 const readLS = <T,>(k: string, f: T): T => {
   if (typeof window === "undefined") return f;
   try { const r = localStorage.getItem(k); return r ? (JSON.parse(r) as T) : f; } catch { return f; }
 };
 
-/* A deterministic cart-line key: identical item+variant+options merge into one
-   server row no matter which device or session issued them. */
-const lineKeyOf = (l: Omit<CartLine, "key"> | CartLine): string =>
-  `${l.itemId}|${l.variantLabel}|${JSON.stringify(l.options ?? [])}`.slice(0, 100);
-
-type PendingAction =
-  | { kind: "cart"; line: Omit<CartLine, "key"> }
-  | { kind: "favorite"; itemId: string };
-const stashPending = (action: PendingAction) => {
-  try { sessionStorage.setItem(PENDING_ACTION_KEY, JSON.stringify(action)); } catch { /* quota: skip */ }
-};
-const readPending = (): PendingAction | null => {
-  if (typeof window === "undefined") return null;
-  try { const raw = sessionStorage.getItem(PENDING_ACTION_KEY); return raw ? (JSON.parse(raw) as PendingAction) : null; } catch { return null; }
-};
-const clearPending = () => { try { sessionStorage.removeItem(PENDING_ACTION_KEY); } catch { /* noop */ } };
+// A matching legacy row must keep its stored key for edits and paid-cart cleanup.
+async function prepareLine(line: Picked, saved: CartLine[]): Promise<CartLine> {
+  const key = await cartKey(line);
+  const selection = selectionOf(line);
+  const exact = saved.find(row => row.key === key);
+  if (exact && selectionOf(exact) !== selection) throw new Error("cart.identityMismatch");
+  const legacy = saved.find(row => !row.key.startsWith("v2-") && selectionOf(row) === selection);
+  return { ...line, key: exact?.key ?? legacy?.key ?? key };
+}
 
 const feedError = (status: number) => new ApiErrorWithStatus("Kitchen feed unavailable", status);
 const NO_TICKETS: Order[] = [];
@@ -185,10 +193,16 @@ export function ShopProvider({ children }: { children: React.ReactNode }) {
   const [quoted, setQuoted] = useState<(NonNullable<ShopCtx["serverPricing"]> & { cartSig: string }) | null>(null);
   const [cartIssuesDismissed, setCartIssuesDismissed] = useState(false);
   const sessionGeneration = useRef(0);
+  const sessionOwner = useRef<string | null>(null);
   const cartMutGen = useRef(0);
+  const writing = useRef<Promise<CartLine[]> | null>(null);
+  const [cartBusy, setCartBusy] = useState(false);
+  const [receipt, setReceipt] = useState<Receipt | null>(null);
+  const [cartError, setCartError] = useState(false);
+  const dismissReceipt = useCallback(() => { setReceipt(null); setCartError(false); }, []);
   const priceGen = useRef(0);
-  const quoteInputs = useRef({ type: "pickup" as "pickup" | "delivery", code: "", address: "", lang: "en" });
-  const cartSig = quoteIdentity(cart, quoteInputs.current.type, quoteInputs.current.code, quoteInputs.current.address, quoteInputs.current.lang);
+  const quoteInputs = useRef({ type: "pickup" as "pickup" | "delivery", code: "", address: "", lang: "en", reward: false });
+  const cartSig = quoteIdentity(cart, quoteInputs.current.type, quoteInputs.current.code, quoteInputs.current.address, quoteInputs.current.lang, quoteInputs.current.reward);
   const serverPricing = quoted && quoted.cartSig === cartSig ? quoted : null;
   const allItems = BASE_ITEMS; // live array, hydrated in place from the backend
   const allCats = BASE_CATS;
@@ -204,64 +218,246 @@ export function ShopProvider({ children }: { children: React.ReactNode }) {
     setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), 2800);
   }, []);
 
-  /* Pull the owner's private data after sign-in: favorites + server cart,
-     import any pre-login leftovers exactly once, then replay the action the
-     guest started (e.g. an Add-to-Cart that was gated behind login). Failures
-     here never break the session itself — each load degrades to empty. */
+  const [cartOffline, setCartOffline] = useState(false);
+  const [review, setReview] = useState<Review | null>(null);
+  const reviewPending = useRef(false);
+  const hydrating = useRef(false);
+  const blocked = useRef(false);
+  const [priceFailed, setPriceFailed] = useState(false);
+  const [customerEpoch, resetForms] = useState(0);
+  const resetCustomer = useCallback(() => {
+    ++sessionGeneration.current;
+    ++cartMutGen.current;
+    ++priceGen.current;
+    bindCustomer(null);
+    sessionOwner.current = null;
+    writing.current = null;
+    hydrating.current = false;
+    blocked.current = false;
+    setCartBusy(false);
+    setCartOffline(false);
+    setCartError(false);
+    setPriceFailed(false);
+    reviewPending.current = false;
+    setReview(null);
+    setReceipt(null);
+    setQuoted(null);
+    setUser(null);
+    setFavorites([]);
+    setCart([]);
+    setOrders([]);
+    setCartOpen(false);
+    setLoginGate(false);
+    setToasts([]);
+    setAuthChecked(true);
+    // Anonymous intentions and owner-bound write-ahead records are not
+    // session UI state. Only the matching authenticated owner may read or
+    // acknowledge their record; a session-change signal must not delete it.
+    resetForms(n => n + 1);
+  }, []);
+
+  // Queue writes per session. A failed write stops later mutations until
+  // a fresh read succeeds. Never automatically repeat an increment.
+  const writeCart = useCallback((initial: CartLine[], change: (before: CartLine[]) => Promise<CartLine[]>) => {
+    const session = sessionGeneration.current;
+    const gen = ++cartMutGen.current;
+    ++priceGen.current;
+    setQuoted(null);
+    setCartBusy(true);
+    setCartError(false);
+    setReceipt(null);
+    const task = (writing.current ?? Promise.resolve(initial)).then(async before => {
+      if (session !== sessionGeneration.current || blocked.current) return before;
+      try {
+        return verifiedRows(await change(before));
+      } catch {
+        if (session !== sessionGeneration.current) return before;
+        blocked.current = true;
+        setCartError(true);
+        try {
+          const saved = verifiedRows(await api.apiListCart());
+          if (session === sessionGeneration.current) {
+            setCartOffline(false);
+            blocked.current = reviewPending.current;
+          }
+          return saved;
+        } catch {
+          if (session === sessionGeneration.current) setCartOffline(true);
+          return before;
+        }
+      }
+    });
+    writing.current = task;
+    void task.then(next => {
+      if (writing.current !== task) return;
+      writing.current = null;
+      setCartBusy(false);
+      if (session === sessionGeneration.current && gen === cartMutGen.current) setCart(next);
+    });
+    return task;
+  }, []);
+
+  const savePicks = useCallback((owner: string, initial: CartLine[], picks: Picked[], pendingIds: string[] = []) => {
+    const session = sessionGeneration.current;
+    return writeCart(initial, async before => {
+      const lines = groupLines(await Promise.all(picks.map(pick => prepareLine(pick, before))));
+      if (session !== sessionGeneration.current) return before;
+      for (const line of lines) {
+        const prior = before.find(row => row.key === line.key)?.qty ?? 0;
+        if (prior + line.qty > 99) throw new Error("cart.limit");
+      }
+      const journal: Review = { owner, lines, attempted: 0, pendingIds };
+      let recorded = false;
+      let saved = before;
+      try {
+        recordReview(journal);
+        recorded = true;
+        // The journal names the exact transferred actions, so even a crash
+        // between these writes cannot replay them after manual acknowledgment.
+        clearPending(owner, pendingIds);
+        setCart(current => lines.reduce((rows, line) => rows.some(row => row.key === line.key)
+          ? rows.map(row => row.key === line.key ? { ...row, qty: row.qty + line.qty } : row)
+          : [...rows, line], current));
+        setPulse(n => n + 1);
+        for (const line of lines) {
+          if (session !== sessionGeneration.current) return before;
+          // Write ahead so a reload or lost response cannot replay this line.
+          journal.attempted++;
+          recordReview(journal);
+          saved = verifiedRows(await api.apiAddCartLine(line));
+          verifyAdded(before, lines.slice(0, journal.attempted), saved);
+        }
+        if (session === sessionGeneration.current) clearReview(owner);
+      } catch (error) {
+        if (recorded && session === sessionGeneration.current) {
+          blocked.current = true;
+          reviewPending.current = true;
+          setReview(journal);
+        }
+        throw error;
+      }
+      if (session === sessionGeneration.current) {
+        setReceipt({ owner, items: lines.map(({ key, qty }) => ({ key, qty })) });
+      }
+      return saved;
+    });
+  }, [writeCart]);
+
   const hydrateUser = useCallback(async (u: User) => {
     const generation = sessionGeneration.current;
-    const [favoriteIds, cartLines] = await Promise.all([
-      api.apiListFavorites().catch(() => [] as string[]),
-      api.apiListCart().catch(() => [] as CartLine[]),
-    ]);
-    if (generation !== sessionGeneration.current) return;
-    let favs = favoriteIds;
-    /* Never trust persisted cart rows: drop structurally broken ones once. */
-    let cartLinesOut = sanitizeCartLines(cartLines);
-    const legacyFavs = readLS<string[]>(GUEST_FAVORITES_KEY, []);
-    const legacyCart = sanitizeCartLines(readLS<unknown>(LEGACY_CART_KEY, []));
-    if (legacyFavs.length) {
-      try {
-        favs = (await api.apiMergeFavorites(legacyFavs)).favorites;
-      } catch { /* keep server list; legacy key still cleared below */ }
-    }
-    if (legacyCart.length) {
-      try {
-        cartLinesOut = sanitizeCartLines(await api.apiMergeCart(legacyCart.map((l) => ({ ...l, key: l.key || lineKeyOf(l) }))));
-      } catch { /* keep server list */ }
-    }
+    const mutation = cartMutGen.current;
+    if (hydrating.current || writing.current) return;
+    hydrating.current = true;
+    setCartBusy(true);
     try {
-      localStorage.removeItem(GUEST_FAVORITES_KEY);
-      localStorage.removeItem(LEGACY_CART_KEY);
-    } catch { /* noop */ }
-    if (generation !== sessionGeneration.current) return;
-    setUser({ ...u, favorites: favs });
-    setFavorites(favs);
-    setCart(cartLinesOut);
-
-    const pending = readPending();
-    if (pending) {
-      clearPending();
-      if (pending.kind === "cart") {
-        try {
-          const line: CartLine = { ...pending.line, key: lineKeyOf(pending.line) };
-          cartLinesOut = sanitizeCartLines(await api.apiAddCartLine(line));
-          if (generation !== sessionGeneration.current) return;
-          setCart(cartLinesOut);
-          setPulse((p) => p + 1);
-          setTimeout(() => toast("Added to cart ✔"), 0);
-        } catch { setTimeout(() => toast("Item could not be added — pick it again from the menu", "err"), 0); }
-      } else if (pending.kind === "favorite" && !favs.includes(pending.itemId)) {
-        try {
-          const updated = await api.apiAddFavorite(pending.itemId);
-          if (generation !== sessionGeneration.current) return;
-          setFavorites(updated.favorites);
-          setUser((prev) => (prev ? { ...prev, favorites: updated.favorites } : prev));
-          setTimeout(() => toast("Added to favorites"), 0);
-        } catch { /* keep as-is */ }
+      await loadCustomer();
+    } catch {
+      if (generation === sessionGeneration.current) {
+        blocked.current = true;
+        setCartOffline(true);
+        setCartError(true);
+      }
+    } finally {
+      if (generation === sessionGeneration.current) {
+        hydrating.current = false;
+        if (!writing.current) setCartBusy(false);
       }
     }
-  }, [toast]);
+    async function loadCustomer() {
+      bindCustomer(u.id);
+      sessionOwner.current = u.id;
+      claimPending(u.id);
+      const [favoriteIds, cartLines] = await Promise.all([
+        api.apiListFavorites().catch(() => [] as string[]),
+        api.apiListCart().then(verifiedRows).catch(() => null),
+      ]);
+      if (generation !== sessionGeneration.current) return;
+      let favs = favoriteIds;
+      const pending = claimPending(u.id);
+      const legacyFavs = readLS<string[]>(GUEST_FAVORITES_KEY, []);
+      const toAdd = [...new Set([...legacyFavs, ...pending.flatMap(a => a.kind === "favorite" ? [a.itemId] : [])])];
+      if (toAdd.length) {
+        try {
+          favs = (await api.apiMergeFavorites(toAdd)).favorites;
+          if (generation !== sessionGeneration.current) return;
+          localStorage.removeItem(GUEST_FAVORITES_KEY);
+        } catch { /* Favorites are independent of the basket. */ }
+      }
+      if (generation !== sessionGeneration.current) return;
+      setUser({ ...u, favorites: favs });
+      setFavorites(favs);
+      if (mutation !== cartMutGen.current || writing.current) return;
+      if (!cartLines) {
+        blocked.current = true;
+        setCartOffline(true);
+        setCartError(true);
+        return;
+      }
+      let saved = cartLines;
+      setCartOffline(false);
+      setCart(saved);
+      const previous = readReview(u.id);
+      if (previous) {
+        reviewPending.current = true;
+        blocked.current = true;
+        setReview(previous);
+        return;
+      }
+      blocked.current = false;
+      const importLegacy = async () => {
+        if (generation !== sessionGeneration.current) return;
+        const legacy = legacyRows(u.id);
+        if (!legacy) return;
+        if (legacy.attempted) {
+          blocked.current = true;
+          reviewPending.current = true;
+          setReview(legacy);
+          return;
+        }
+        const lines = groupLines(await Promise.all(legacy.lines.map(l => prepareLine(l, saved))));
+        if (generation !== sessionGeneration.current) return;
+        const current = legacyRows(u.id);
+        if (!current || current.attempted) { blocked.current = true; setCartOffline(true); return; }
+        const journal = { ...legacy, lines, attempted: lines.length };
+        saveLegacy(journal);
+        try {
+          const result = verifiedRows(await api.apiMergeCart(lines));
+          if (generation !== sessionGeneration.current) return;
+          saved = result;
+          setCart(saved);
+          verifyAdded(cartLines, lines, saved);
+          clearLegacy();
+        } catch {
+          if (generation !== sessionGeneration.current) return;
+          blocked.current = true;
+          reviewPending.current = true;
+          setReview(journal);
+          setCartOffline(true);
+          setCartError(true);
+        }
+      };
+      try {
+        if (readLS(LEGACY_CART_KEY, null)) {
+          if (navigator.locks) await navigator.locks.request("kb-cart-import", importLegacy);
+          else await importLegacy();
+        }
+        if (generation !== sessionGeneration.current || blocked.current) return;
+        // Include picks queued while the authenticated account was loading
+        // (e.g. while waiting for a slow favorites or legacy-cart response).
+        const latePicks = pendingActions(u.id).filter(a => a.kind === "cart");
+        const picks = latePicks.flatMap(a => a.kind === "cart" ? [a.line, ...(a.extras ?? [])] : []);
+        const ids = [...pending.filter(a => a.kind === "favorite"), ...latePicks].map(a => a.id);
+        if (picks.length) await savePicks(u.id, saved, picks, ids);
+        else clearPending(u.id, ids);
+      } catch {
+        if (generation === sessionGeneration.current) {
+          blocked.current = true;
+          setCartOffline(true);
+          setCartError(true);
+        }
+      }
+    }
+  }, [savePicks]);
 
   // Only the current generation of either privileged feed may end this session.
   function denied(error: unknown) {
@@ -289,6 +485,7 @@ export function ShopProvider({ children }: { children: React.ReactNode }) {
   }, [orderFeed, reservationFeed]);
   useEffect(() => () => {
     ++sessionGeneration.current;
+    hydrating.current = false;
     orderFeed.invalidate();
     reservationFeed.invalidate();
     setReservationLoaded(null);
@@ -349,9 +546,13 @@ export function ShopProvider({ children }: { children: React.ReactNode }) {
       hydrateMenu(publicItems, cats);
       hydrateTranslations(tr);
       const sessionUser = (session.user ?? null) as User | null;
-      if (sessionUser) {
+      if (sessionUser && !onAdmin) {
         await hydrateUser(sessionUser);
       } else {
+        bindCustomer(null);
+        sessionOwner.current = null;
+        setReceipt(null);
+        setCartError(false);
         setUser(null);
         setFavorites([]);
         setCart([]);
@@ -381,6 +582,27 @@ export function ShopProvider({ children }: { children: React.ReactNode }) {
     }
   }, [hydrateUser, onAdmin, clearStaffData]);
   useEffect(() => { void refresh(); }, [refresh]);
+
+  useEffect(() => {
+    if (onAdmin) return;
+    const stop = listenCustomerChange(resetCustomer);
+    const check = async () => {
+      if (!user || document.hidden) return;
+      const generation = sessionGeneration.current;
+      try {
+        const session = await api.apiSession();
+        if (generation === sessionGeneration.current && session.user?.id !== user.id) resetCustomer();
+      } catch { /* The next authenticated request still checks the owner. */ }
+    };
+    const restored = (event: PageTransitionEvent) => { if (event.persisted) resetCustomer(); };
+    window.addEventListener("pageshow", restored);
+    document.addEventListener("visibilitychange", check);
+    return () => {
+      stop();
+      window.removeEventListener("pageshow", restored);
+      document.removeEventListener("visibilitychange", check);
+    };
+  }, [onAdmin, resetCustomer, user?.id]);
 
   /* Settings are edited from another tab (/admin). Re-read them when this tab
      becomes visible again — throttled, so tab-flipping stays cheap. */
@@ -414,8 +636,8 @@ export function ShopProvider({ children }: { children: React.ReactNode }) {
            the SMTP confirmation link and never returns the token. */
         await api.apiConfirmEmail(result.devConfirmationToken);
         const u = await api.apiLogin(d.email, d.pass);
+        notifyCustomerChange();
         await hydrateUser(u as User);
-        void refresh();
         return null;
       }
       void refresh();
@@ -425,34 +647,28 @@ export function ShopProvider({ children }: { children: React.ReactNode }) {
   const login: ShopCtx["login"] = async (email, pass, remember = true) => {
     try {
       const generation = ++sessionGeneration.current;
+      hydrating.current = false;
       const u = await api.apiLogin(email, pass, remember);
+      if (generation !== sessionGeneration.current) return "auth.sessionInvalid";
+      notifyCustomerChange();
       await hydrateUser(u as User);
+      if (generation !== sessionGeneration.current) return "auth.sessionInvalid";
       api.apiAccountOrders().then((rows) => { if (generation === sessionGeneration.current) setOrders(rows); }).catch(() => {});
       return null;
     } catch (e) { return (e as Error).message; }
   };
-  /* Signing out wipes every trace of the owner: no cart, no favorites, no
-     cached private data survives into the next session on this device. */
+  /* Remove private session UI immediately. Uncertain writes are retained in
+     this tab only, hidden until the same owner authenticates and reviews. */
   const logout = async () => {
-    ++sessionGeneration.current;
-    ++cartMutGen.current;
-    try { await api.apiLogout(); } catch { /* backend down: still clear locally */ }
-    try {
-      localStorage.removeItem(GUEST_FAVORITES_KEY);
-      localStorage.removeItem(LEGACY_CART_KEY);
-    } catch { /* noop */ }
-    clearPending();
-    setUser(null);
-    setFavorites([]);
-    setCart([]);
-    setOrders([]);
-    setUsers([]);
-    setCartOpen(false);
-    setLoginGate(false);
-    setAuthChecked(true);
+    resetCustomer();
+    notifyCustomerChange();
+    try { localStorage.removeItem(GUEST_FAVORITES_KEY); } catch { /* unavailable */ }
+    try { await api.apiLogout(); } catch { setCartError(true); }
   };
   const updateUser: ShopCtx["updateUser"] = async (patch) => {
+    const generation = sessionGeneration.current;
     const u = await api.apiUpdateAccount(patch);
+    if (generation !== sessionGeneration.current) throw new Error("auth.sessionInvalid");
     setUser({ ...user, ...u } as User);
   };
   const changePassword: ShopCtx["changePassword"] = async (current, next) => {
@@ -463,10 +679,11 @@ export function ShopProvider({ children }: { children: React.ReactNode }) {
   const toggleFavorite: ShopCtx["toggleFavorite"] = async (itemId) => {
     /* Guests never mutate favorites: stash the intent behind the login gate. */
     if (!user) {
-      stashPending({ kind: "favorite", itemId });
+      if (!queueAction({ kind: "favorite", itemId }, sessionOwner.current ?? undefined)) setCartError(true);
       setLoginGate(true);
       return;
     }
+    const session = sessionGeneration.current;
     const previous = favorites;
     const adding = !previous.includes(itemId);
     const next = adding ? [...previous, itemId] : previous.filter((id) => id !== itemId);
@@ -474,10 +691,12 @@ export function ShopProvider({ children }: { children: React.ReactNode }) {
     setUser({ ...user, favorites: next });
     try {
       const res = adding ? await api.apiAddFavorite(itemId) : await api.apiRemoveFavorite(itemId);
+      if (session !== sessionGeneration.current) return;
       setFavorites(res.favorites);
       setUser((prev) => (prev ? { ...prev, favorites: res.favorites } : prev));
       toast(adding ? "Added to favorites" : "Removed from favorites");
     } catch (e) {
+      if (session !== sessionGeneration.current) return;
       setFavorites(previous); setUser({ ...user, favorites: previous });
       toast((e as Error).message || "Could not update favorites", "err");
       throw e;
@@ -507,43 +726,53 @@ export function ShopProvider({ children }: { children: React.ReactNode }) {
   /* ── cart (server is the single source of truth for logged-in users;
         totals always re-priced by the server at checkout) ── */
   /* Re-sync from the server whenever a mutation failed or raced. */
-  const cartOwner = user?.id;
   const syncCart = useCallback(() => {
-    if (!cartOwner) return;
-    const generation = cartMutGen.current;
-    const session = sessionGeneration.current;
-    void api.apiListCart().then((lines) => {
-      if (generation === cartMutGen.current && session === sessionGeneration.current) setCart(sanitizeCartLines(lines));
-    }).catch(() => {});
-  }, [cartOwner]);
-  const addLine: ShopCtx["addLine"] = (l) => {
-    /* Guests get the login prompt; the line is replayed after they sign in. */
+    if (!user || writing.current || hydrating.current) return;
+    setCartError(false);
+    void hydrateUser(user);
+  }, [user, hydrateUser]);
+  const acceptSaved = () => {
+    if (!review || cartOffline || !user || review.owner !== user.id) return;
+    try {
+      // A reload between recording the journal and consuming guest actions
+      // must not make those same additions eligible for automatic replay.
+      clearPending(user.id, review.pendingIds ?? []);
+      if (review.legacy) clearLegacy();
+      clearReview(user.id);
+    } catch {
+      setCartError(true);
+      return;
+    }
+    reviewPending.current = false;
+    blocked.current = false;
+    setReview(null);
+    setCartError(false);
+    if (pendingActions(user.id).length) void hydrateUser(user);
+  };
+  const addLine: ShopCtx["addLine"] = (line, ...extras) => {
     if (!user) {
-      stashPending({ kind: "cart", line: l });
+      if (!queueAction({ kind: "cart", line, extras }, sessionOwner.current ?? undefined)) { setCartError(true); return; }
       setLoginGate(true);
       return;
     }
-    const line: CartLine = { ...l, key: lineKeyOf(l) };
-    setCart((p) => {
-      const same = p.find((x) => x.key === line.key);
-      if (same) return p.map((x) => (x.key === line.key ? { ...x, qty: Math.min(x.qty + line.qty, 99) } : x));
-      return [...p, line];
-    });
-    setPulse((p) => p + 1);
-    const gen = ++cartMutGen.current;
-    api.apiAddCartLine(line).then((next) => { if (gen === cartMutGen.current) setCart(sanitizeCartLines(next)); }).catch((e) => {
-      if (gen !== cartMutGen.current) return;
-      toast((e as Error).message || "Cart could not be updated", "err");
-      syncCart();
-    });
+    if (blocked.current || (hydrating.current && !writing.current)) {
+      setCartError(true);
+      setCartOpen(true);
+      return;
+    }
+    void savePicks(user.id, cart, [line, ...extras]);
   };
   const setQty = (key: string, qty: number) => {
     if (!user) return;
+    if (blocked.current || hydrating.current) return;
     if (qty <= 0) { removeLine(key); return; }
     const nextQty = Math.min(99, qty);
     setCart((p) => p.map((x) => (x.key === key ? { ...x, qty: nextQty } : x)));
-    const gen = ++cartMutGen.current;
-    api.apiSetCartQty(key, nextQty).then((next) => { if (gen === cartMutGen.current) setCart(sanitizeCartLines(next)); }).catch(() => { if (gen === cartMutGen.current) syncCart(); });
+    void writeCart(cart, async () => {
+      const rows = verifiedRows(await api.apiSetCartQty(key, nextQty));
+      if (rows.find(row => row.key === key)?.qty !== nextQty) throw new Error("cart.unconfirmed");
+      return rows;
+    });
   };
   /* Keep the "some items changed" banner relevant: a new set of broken rows
      always re-opens it, and it closes itself when the cart is clean again. */
@@ -552,51 +781,58 @@ export function ShopProvider({ children }: { children: React.ReactNode }) {
   const dismissCartIssues = useCallback(() => setCartIssuesDismissed(true), []);
 
   const removeLine = (key: string) => {
-    if (!user) return;
+    if (!user || blocked.current || hydrating.current) return;
     setCart((p) => p.filter((x) => x.key !== key));
-    const gen = ++cartMutGen.current;
-    api.apiRemoveCartLine(key).then((next) => { if (gen === cartMutGen.current) setCart(sanitizeCartLines(next)); }).catch(() => { if (gen === cartMutGen.current) syncCart(); });
+    void writeCart(cart, async before => {
+      const rows = verifiedRows(await api.apiRemoveCartLine(key));
+      if (rows.some(row => row.key === key) || (!rows.length && before.length > 1))
+        throw new Error("cart.unconfirmed");
+      return rows;
+    });
   };
   const clearCart = () => {
+    if (blocked.current || hydrating.current) return;
     setCart([]);
     if (!user) return;
-    const gen = ++cartMutGen.current;
-    api.apiClearCart().then((next) => { if (gen === cartMutGen.current) setCart(sanitizeCartLines(next)); }).catch(() => { if (gen === cartMutGen.current) syncCart(); });
+    void writeCart(cart, () => api.apiClearCart());
   };
   const cartCount = cart.reduce((a, l) => a + l.qty, 0);
   const cartSubtotal = cart.reduce((a, l) => a + l.qty * l.unitPrice, 0);
 
   const invalidatePricing = useCallback(() => { ++priceGen.current; setQuoted(null); }, []);
 
-  const priceCart = useCallback<ShopCtx["priceCart"]>(async (type, code, address, lang = "en") => {
-    quoteInputs.current = { type, code: code ?? "", address: address ?? "", lang: lang ?? "en" };
+  const priceCart = useCallback<ShopCtx["priceCart"]>(async (type, code, address, lang = "en", reward = false) => {
+    setPriceFailed(false);
+    quoteInputs.current = { type, code: code ?? "", address: address ?? "", lang: lang ?? "en", reward };
     const snapshot = cart;
-    const sig = quoteIdentity(snapshot, type, code, address, lang);
+    const sig = quoteIdentity(snapshot, type, code, address, lang, reward);
     const gen = ++priceGen.current;
     setQuoted(null);
     if (!snapshot.length) { setQuoted(null); return; }
     try {
       /* The quote is lenient: it always answers 200 and reports unsellable
          rows per line instead of failing the whole cart. Only publish a result for the current request; checkout independently reprices. */
-      const p = await api.apiPriceCart(snapshot, type, lang, code, address);
+      const p = await api.apiPriceCart(snapshot, type, lang, code, address, reward);
+      if (!!p.rewardApplied !== reward || ![p.total, p.subtotal, p.deliveryFee, p.vat, p.invalidCount].every(n => Number.isFinite(n) && n >= 0)
+          || p.lines.length !== snapshot.length) throw new Error("payment.priceChanged");
       if (gen !== priceGen.current) return;
       const lineErrors: Record<string, string> = {};
-      p.lines.forEach((entry, index) => {
-        if (!entry.error) return;
-        const key = snapshot[index]?.key ?? entry.key;
-        if (key) lineErrors[key] = entry.error;
-      });
+      for (const line of snapshot) {
+        const entry = quotedLine(line, p.lines);
+        if (!entry || entry.qty !== line.qty || entry.error || entry.unitPrice === null || !Number.isFinite(entry.unitPrice))
+          lineErrors[line.key] = entry?.error || "validation.invalidLine";
+      }
       setQuoted({
         total: p.total, subtotal: p.subtotal, deliveryFee: p.deliveryFee, vat: p.vat,
         deliveryDistanceKm: p.deliveryDistanceKm, weightKg: p.weightKg, discount: p.discount,
-        lineDiscounts: p.lineDiscounts ?? {}, invalidCount: p.invalidCount, lineErrors,
+        lineDiscounts: p.lineDiscounts ?? {}, invalidCount: Math.max(p.invalidCount, Object.keys(lineErrors).length), lineErrors,
         cartSig: sig, requestKey: sig,
       });
       setCart((prev) => {
         if (gen !== priceGen.current) return prev;
         let changed = false;
         const next = prev.map((line) => {
-          const priced = p.lines.find((entry) => entry.key === line.key || (entry.itemId === line.itemId && entry.variantLabel === line.variantLabel));
+          const priced = quotedLine(line, p.lines);
           if (priced && priced.unitPrice !== null && priced.unitPrice !== line.unitPrice) {
             changed = true;
             return { ...line, unitPrice: priced.unitPrice };
@@ -607,9 +843,9 @@ export function ShopProvider({ children }: { children: React.ReactNode }) {
       });
     } catch (e) {
       if (gen !== priceGen.current) return;
-      toast((e as Error).message, "err");
+      setPriceFailed(true);
     }
-  }, [cart, toast]);
+  }, [cart]);
 
   /* ── menu admin (backend CRUD) ── */
   const patchItem: ShopCtx["patchItem"] = async (id, patch) => {
@@ -798,11 +1034,19 @@ export function ShopProvider({ children }: { children: React.ReactNode }) {
   const logAudit: ShopCtx["logAudit"] = () => { /* backend audit trail now; client no-op */ };
 
   /* ── orders ─ */
+  const checkoutSession = sessionGeneration.current;
+  const checkoutQuote = priceGen.current;
   const startCheckout: ShopCtx["startCheckout"] = async (o) => {
+    const stillValid = () => checkoutSession === sessionGeneration.current && checkoutQuote === priceGen.current &&
+      !hydrating.current && !writing.current && !blocked.current;
+    if (!stillValid() || !user || user.id !== o.userId || !serverPricing ||
+        serverPricing.total !== o.total || serverPricing.invalidCount ||
+        serverPricing.requestKey !== quoteIdentity(o.lines, o.type, o.code, o.address, o.lang, o.redeemStreak))
+      throw new Error("payment.priceChanged");
     return api.apiCreateCheckoutSession({
       type: o.type, customer: o.customer, address: o.address, note: o.note,
       lines: o.lines, total: o.total, scheduled: o.scheduled, lang: o.lang, code: o.code, redeemStreak: o.redeemStreak,
-    });
+    }, stillValid);
   };
   const placeOrder: ShopCtx["placeOrder"] = async (o) => {
     const created = await api.apiCreateOrder({
@@ -888,6 +1132,8 @@ export function ShopProvider({ children }: { children: React.ReactNode }) {
     patchItem, saveMenuItem, archiveMenuItem, moveItem, moveItemTo, addItem, removeAdded, addCat, updateCat, deleteCat, setItemText,
     effectiveMenu, categories,
     user, authChecked, users, register, login, logout, updateUser, changePassword, favorites, isFavorite, toggleFavorite, adminLogin, adminLogout, staffRole,
+    cartBusy, cartError, dismissReceipt, cartOffline, review, acceptSaved, priceFailed,
+    receipt: receipt && receipt.owner === user?.id && !cartBusy ? receipt : null,
     cart, addLine, setQty, removeLine, clearCart, syncCart, loginGate,
     openLoginGate: () => setLoginGate(true),
     closeLoginGate: () => setLoginGate(false),
@@ -899,7 +1145,7 @@ export function ShopProvider({ children }: { children: React.ReactNode }) {
     reservations, addReservation, cancelReservation, setReservationStatus,
     toasts, toast, logAudit, refresh, refreshKitchen, kitchenOrderRead,
   };
-  return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
+  return <Ctx.Provider value={value}><React.Fragment key={customerEpoch}>{children}</React.Fragment></Ctx.Provider>;
 }
 
 export function useTick(ms = 2000): number {

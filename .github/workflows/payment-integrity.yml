@@ -99,3 +99,6 @@ jobs:
       - name: Browser website notice workflows
         working-directory: frontend
         run: node --experimental-strip-types scripts/test-website-notice.mjs
+      - name: Browser cart recovery and checkout safety
+        working-directory: frontend
+        run: node --experimental-strip-types scripts/test-cart-summary.mjs

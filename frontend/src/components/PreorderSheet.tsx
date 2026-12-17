@@ -6,7 +6,7 @@ import { useLang } from "@/lib/i18n";
 import { MENU } from "@/lib/menu";
 import { useShop } from "@/lib/store";
 import { itemDeal, nextPreorderSundays } from "@/lib/v3";
-import type { MenuItem } from "@/lib/types";
+import type { CartLine, MenuItem } from "@/lib/types";
 import { MenuImage, QtyStepper } from "./ui";
 import { useModalA11y } from "./useModalA11y";
 import FavoriteButton from "./FavoriteButton";
@@ -135,10 +135,10 @@ export default function PreorderSheet({ item, onClose }: { item: MenuItem | null
                     return;
                   }
                   const po = { date, time };
-                  addLine({ itemId: item.id, name: item.name, variantLabel: item.prices[0]?.label ?? "", qty, unitPrice: unit, options: [], preorder: po });
+                  const extras: Omit<CartLine, "key">[] = [];
                   if (extraPuri > 0 && extraItem)
-                    addLine({ itemId: extraItem.id, name: extraItem.name, variantLabel: extraItem.prices[0]?.label ?? "", qty: extraPuri, unitPrice: extraItem.prices[0].value, options: [], preorder: po });
-                  toast(`${item.name} ${t("menu.added")}`);
+                    extras.push({ itemId: extraItem.id, name: extraItem.name, variantLabel: extraItem.prices[0]?.label ?? "", qty: extraPuri, unitPrice: extraItem.prices[0].value, options: [], preorder: po });
+                  addLine({ itemId: item.id, name: item.name, variantLabel: item.prices[0]?.label ?? "", qty, unitPrice: unit, options: [], preorder: po }, ...extras);
                   onClose();
                 }}
                 className={cx("mt-6 min-h-[52px] w-full rounded-full font-black transition", valid ? "bg-cherry-bright text-cream shadow-lift hover:bg-cherry" : "cursor-not-allowed bg-cherry/20 text-cream/70")}

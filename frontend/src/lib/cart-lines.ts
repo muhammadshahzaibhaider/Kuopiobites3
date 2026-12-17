@@ -16,9 +16,6 @@ import type { CartLine } from "./types";
 const isRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
 
-const keyOf = (itemId: string, variantLabel: string, options: string[]): string =>
-  `${itemId}|${variantLabel}|${JSON.stringify(options)}`.slice(0, 100);
-
 export function sanitizeCartLine(raw: unknown): CartLine | null {
   if (!isRecord(raw)) return null;
   const itemId = typeof raw.itemId === "string" ? raw.itemId.trim() : "";
@@ -57,7 +54,7 @@ export function sanitizeCartLine(raw: unknown): CartLine | null {
   }
 
   return {
-    key: typeof raw.key === "string" && raw.key ? raw.key : keyOf(itemId, variantLabel, options),
+    key: typeof raw.key === "string" && raw.key ? raw.key : "",
     itemId,
     name: typeof raw.name === "string" ? raw.name : "",
     variantLabel,
@@ -81,7 +78,7 @@ export function sanitizeCartLines(raw: unknown): CartLine[] {
   for (const entry of raw) {
     const line = sanitizeCartLine(entry);
     if (!line) continue;
-    if (seen.has(line.key)) continue;
+    if (!line.key || seen.has(line.key)) continue;
     seen.add(line.key);
     out.push(line);
   }
@@ -108,4 +105,14 @@ export function orderLineDetails(line: CartLine): string[] {
 export function orderLineSummary(line: CartLine): string {
   const bits = [`${line.qty}× ${line.name}`, ...orderLineDetails(line)];
   return bits.join(" · ");
+}
+
+/** Never use the first same-size product as a substitute for an exact quote. */
+export function quotedLine<T extends { key: string; itemId: string; variantLabel: string }>(
+  line: CartLine, quotes: T[],
+): T | undefined {
+  const matches = quotes.filter(q => q.key === line.key);
+  const match = matches[0];
+  return matches.length === 1 && match.itemId === line.itemId && match.variantLabel === line.variantLabel
+    ? match : undefined;
 }

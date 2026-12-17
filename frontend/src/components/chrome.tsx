@@ -1,4 +1,5 @@
 "use client";
+import CartLineDetails from "@/components/CartLineDetails";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
@@ -54,9 +55,38 @@ export function Splash() {
 }
 
 export function Toasts() {
-  const { toasts } = useShop();
+  const { toasts, receipt, cart, cartOpen, setCartOpen, dismissReceipt, cartError } = useShop();
+  const { t } = useLang();
+  const [paused, setPaused] = useState(false);
+  useEffect(() => {
+    if (!receipt && !cartError) setPaused(false);
+    if (cartOpen && receipt) dismissReceipt();
+    if ((!receipt && !cartError) || paused) return;
+    const timer = window.setTimeout(dismissReceipt, 7500);
+    return () => window.clearTimeout(timer);
+  }, [receipt, cartError, cartOpen, paused, dismissReceipt]);
   return (
     <div className="pointer-events-none fixed bottom-24 left-1/2 z-[80] flex -translate-x-1/2 flex-col items-center gap-2 lg:bottom-8">
+      {(cartError || (receipt && !cartOpen)) && (
+        <div className="pointer-events-auto w-[min(22rem,92vw)] rounded-2xl border border-cherry/20 bg-cream p-3 text-sm text-cherry shadow-lift"
+          onFocus={() => setPaused(true)} onBlur={() => setPaused(false)}>
+          <div role={cartError ? "alert" : "status"} className="max-h-[30dvh] overflow-y-auto [overflow-wrap:anywhere]">
+            <p className="font-black">{t(cartError ? "cart.failed" : "cart.saved")}</p>
+            {!cartError && receipt?.items.map(({ key, qty }) => {
+              const line = cart.find(row => row.key === key);
+              return line && <div key={key} className="mt-1">
+                <strong>{qty} × {line.name}</strong>
+                <CartLineDetails line={line} />
+              </div>;
+            })}
+          </div>
+          <div className="mt-2 flex flex-wrap items-center justify-between gap-2 font-bold">
+            {!cartOpen && <button type="button" className="min-h-11 rounded-full bg-cherry px-3 text-cream"
+              onClick={() => { dismissReceipt(); setCartOpen(true); }}>{t("cart.view")}</button>}
+            <button type="button" className="min-h-11 underline" onClick={dismissReceipt}>{t("cart.continue")}</button>
+          </div>
+        </div>
+      )}
       <AnimatePresence>
         {toasts.map((t) => (
           <motion.div

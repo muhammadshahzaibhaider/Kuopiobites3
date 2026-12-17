@@ -46,7 +46,7 @@ import { startPaymentRecovery } from "./payment-recovery";
 import { publicTrackOrder } from "./order-public";
 import { receiveStripeCheckoutWebhook, applyStripeCheckoutEvent, type CheckoutCommand } from "./stripe-checkout-event";
 import { addFavorite, listFavorites, mergeFavorites, removeFavorite, safeListFavorites } from "./supabase-favorites";
-import { addCartLine, clearCart, listCart, mergeCartLines, removeCartLine, safeListCart, setCartLineQty } from "./supabase-cart";
+import { addCartLine, clearCart, listCart, mergeCartLines, removeCartLine, setCartLineQty } from "./supabase-cart";
 
 const app = express();
 export default app;
@@ -95,7 +95,7 @@ app.use(
     },
     credentials: true,
     methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-    allowedHeaders: ["Content-Type", "Authorization", "X-CSRF-Token", "X-Session-Scope", "X-Request-ID"],
+    allowedHeaders: ["Content-Type", "Authorization", "X-CSRF-Token", "X-Session-Scope", "X-Request-ID", "X-Cart-Owner", "X-Quoted-Total"],
     exposedHeaders: ["X-Request-ID"],
     optionsSuccessStatus: 204,
   })
@@ -136,6 +136,16 @@ app.use((req, res, next) => {
   const mutating = ["POST", "PUT", "PATCH", "DELETE"].includes(req.method);
   const exempt = req.path === "/api/auth/csrf" || req.path === "/api/webhooks/stripe";
   if (mutating && !exempt && !csrfMatches(req)) return res.status(403).json({ error: "csrf.invalid" });
+  next();
+});
+
+// A second tab can change the browser cookie while this tab still has the
+// previous cart. This header only narrows access. Authentication stays server-owned.
+app.use((req, res, next) => {
+  const expected = req.get("X-Cart-Owner");
+  const auth = currentAuth(req);
+  if (expected && (auth?.scope !== "customer" || expected !== auth.sub))
+    return res.status(401).json({ error: auth ? "auth.ownerChanged" : "auth.required" });
   next();
 });
 
@@ -492,7 +502,21 @@ app.post("/api/auth/logout", wrap(async (req, res) => {
    Checkout (/api/checkout/session → validateOrder → priceCart) stays strict. */
 app.post("/api/cart/price", wrap(async (req, res) => {
   const b = priceRequestSchema.parse(req.body);
-  ok(res, await priceLines(await loadSettings(), b.lines, b.type, b.lang, b.code, undefined, b.address));
+  const settings = await loadSettings();
+  const quote = await priceLines(settings, b.lines, b.type, b.lang, b.code, undefined, b.address);
+  if (req.query.reward === "1") {
+    const auth = currentAuth(req);
+    if (auth?.scope !== "customer") return fail(res, 401, "auth.required");
+    const cfg = settings.orderStreak;
+    const ready = cfg.enabled && (await readUserStreak(auth.sub)).rewardReady;
+    const free = ready ? streakFreeAmount(quote.lines.filter(l => l.unitPrice !== null) as CartLine[], cfg.rewardItemId) : 0;
+    if (!free || quote.total <= free) return fail(res, 400, free ? "streak.needOtherItems" : "streak.notReady");
+    quote.total = round2(quote.total - free);
+    quote.vat = includedVat(quote.total, settings.vatRate);
+    quote.discount = { ...quote.discount, amount: round2((quote.discount?.amount ?? 0) + free),
+      title: b.lang === "fi" ? cfg.rewardNameFi : cfg.rewardNameEn };
+  }
+  ok(res, { ...quote, rewardApplied: req.query.reward === "1" });
 }));
 
 /* ── upload boundary ───────────────────────────────────────────────────── */
@@ -590,6 +614,10 @@ async function createPendingOrder(req: Request, body: z.infer<typeof customerOrd
   if (!body.scheduled && !openInfo(settings.hours).open) throw new Error("order.closed");
   if (body.type === "delivery" && priced.total < settings.minOrder) throw new Error("order.minOrder");
   if (priced.total <= 0) throw new Error("payment.amountInvalid");
+  // New clients require the reviewed amount. Preserve the legacy API and
+  // previously bound checkout retries. Never use the client amount for pricing.
+  if (req.get("X-Quoted-Total") === "1" && round2(body.total) !== priced.total)
+    throw new Error("payment.priceChanged");
 
   const createdAt = Date.now();
   const readyBase = body.scheduled
@@ -714,6 +742,11 @@ app.post("/api/checkout/session", orderLimiter, requireCustomer, wrap(async (req
       retrieveSession: async () => session, process: processCheckoutCommand,
     });
   }
+  // An earlier attempt may be bound to a different amount. Never offer
+  // that URL again against a new quote. Paid events still reconcile below.
+  if (req.get("X-Quoted-Total") === "1" && session.status === "open" &&
+      session.payment_status !== "paid" && round2(body.total) !== order.total)
+    throw new Error("payment.priceChanged");
   await recoverCheckoutRetry(order, session, {
     reconcile: (pending) => reconcileOrderPayment(pending, { retrieveSession: async () => session, process: processCheckoutCommand }),
     get: getOrder, respond: (data) => ok(res, data),
@@ -1022,33 +1055,28 @@ app.post("/api/favorites/merge", requireCustomer, wrap(async (req, res) => {
 
 /* ── cart (server-side, per-user; guests get 401) ──────────────────────── */
 app.get("/api/cart", requireCustomer, wrap(async (req, res) => {
-  ok(res, await safeListCart((req as any).requestId || "unknown", currentAuth(req)!.sub));
+  ok(res, await listCart(currentAuth(req)!.sub));
 }));
 
 app.post("/api/cart/lines", requireCustomer, wrap(async (req, res) => {
-  /* The deterministic merge key is derived server-side when the client did
-     not send one, so direct API callers get the same idempotent stacking. */
-  const rawBody = (req.body ?? {}) as Record<string, unknown>;
-  if (typeof rawBody.key !== "string" || !rawBody.key.length)
-    rawBody.key = `${rawBody.itemId ?? ""}|${rawBody.variantLabel ?? ""}|${JSON.stringify(rawBody.options ?? [])}`.slice(0, 100);
-  const line = cartLineSchema.parse(rawBody) as unknown as CartLine;
+  const line = cartLineSchema.parse(req.body) as unknown as CartLine;
   const added = await addCartLine(currentAuth(req)!.sub, line);
   if (!added) return fail(res, 404, "item.notFound");
-  ok(res, await safeListCart((req as any).requestId || "unknown", currentAuth(req)!.sub), 201);
+  ok(res, await listCart(currentAuth(req)!.sub), 201);
 }));
 
 app.patch("/api/cart/lines/:key", requireCustomer, wrap(async (req, res) => {
-  const key = z.string().min(1).max(120).parse(decodeURIComponent(req.params.key));
+  const key = z.string().min(1).max(120).parse(req.params.key);
   const body = cartQtySchema.parse(req.body);
   const found = await setCartLineQty(currentAuth(req)!.sub, key, body.qty);
   if (!found && body.qty > 0) return fail(res, 404, "cart.lineNotFound");
-  ok(res, await safeListCart((req as any).requestId || "unknown", currentAuth(req)!.sub));
+  ok(res, await listCart(currentAuth(req)!.sub));
 }));
 
 app.delete("/api/cart/lines/:key", requireCustomer, wrap(async (req, res) => {
-  const key = z.string().min(1).max(120).parse(decodeURIComponent(req.params.key));
+  const key = z.string().min(1).max(120).parse(req.params.key);
   await removeCartLine(currentAuth(req)!.sub, key);
-  ok(res, await safeListCart((req as any).requestId || "unknown", currentAuth(req)!.sub));
+  ok(res, await listCart(currentAuth(req)!.sub));
 }));
 
 app.delete("/api/cart", requireCustomer, wrap(async (req, res) => {
@@ -1059,12 +1087,7 @@ app.delete("/api/cart", requireCustomer, wrap(async (req, res) => {
 /* One-time import of a pre-login/local cart after sign-in. Unknown items are
    skipped; the request only ever touches the session owner's rows. */
 app.put("/api/cart", requireCustomer, wrap(async (req, res) => {
-  const rawBody = (req.body ?? {}) as { lines?: Record<string, unknown>[] };
-  for (const line of rawBody.lines ?? []) {
-    if (typeof line.key !== "string" || !line.key.length)
-      line.key = `${line.itemId ?? ""}|${line.variantLabel ?? ""}|${JSON.stringify(line.options ?? [])}`.slice(0, 100);
-  }
-  const body = cartMergeSchema.parse(rawBody);
+  const body = cartMergeSchema.parse(req.body);
   const lines = await mergeCartLines((req as any).requestId || "unknown", currentAuth(req)!.sub, body.lines as unknown as CartLine[]);
   ok(res, lines);
 }));

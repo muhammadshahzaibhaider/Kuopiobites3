@@ -1,3 +1,4 @@
+import { cartKey, selectionOf } from "./lib/cart-identity";
 import { db } from "./supabase";
 import { safeLogError } from "./security";
 import { getItem } from "./supabase-menu";
@@ -30,24 +31,23 @@ export async function listCart(customerId: string): Promise<CartLine[]> {
   return (data ?? []).map(toLine);
 }
 
-/** Never throws: cart problems must not blank the page. */
-export async function safeListCart(requestId: string, customerId: string): Promise<CartLine[]> {
-  try {
-    return await listCart(customerId);
-  } catch (error) {
-    safeLogError(requestId, error instanceof Error ? error : new Error("cart load failed"));
-    return [];
-  }
-}
-
 /**
- * Adds a line (idempotent per line_key: same item+variant+options stacks qty).
+ * Adds quantity only for the same configuration. The RPC performs the atomic increment.
  * Returns { qty } on success or false when the menu item is unknown.
  */
 export async function addCartLine(customerId: string, line: CartLine): Promise<{ qty: number } | false> {
   const item = await getItem(line.itemId);
   if (!item) return false;
-  const { data, error } = await db.rpc("add_cart_line", { p_customer: customerId, p_line: line });
+  // Never let an arbitrary client key select the row to increment. An old
+  // stored key may be reused only for its owner's exact saved selection.
+  let key = await cartKey(line);
+  if (line.key && !line.key.startsWith("v2-")) {
+    const saved = await db.from("cart_items").select("*")
+      .eq("customer_id", customerId).eq("line_key", line.key).maybeSingle();
+    if (saved.error) throw new Error(saved.error.message);
+    if (saved.data && selectionOf(toLine(saved.data)) === selectionOf(line)) key = line.key;
+  }
+  const { data, error } = await db.rpc("add_cart_line", { p_customer: customerId, p_line: { ...line, key } });
   if (error) throw new Error(error.message);
   return { qty: Number(data) };
 }
