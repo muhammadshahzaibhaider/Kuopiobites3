@@ -3,7 +3,7 @@ import CartLineDetails from "@/components/CartLineDetails";
 import { motion } from "framer-motion";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { quoteIdentity } from "@/lib/quote-identity";
 import AuthForm from "@/components/AuthForm";
 import { LineThumb, QtyStepper } from "@/components/ui";
@@ -59,9 +59,15 @@ export default function OrderPage() {
   const unavailable = cart.filter((l) => isItemOff(settings, l.itemId));
   const preErr = validatePreorder(settings, cart, scheduled);
   const disc = computeDiscount(settings, cart, cartSubtotal, lang, code);
-  const serverPricing = latestPricing?.requestKey === quoteIdentity(cart, type, code, address, lang) ? latestPricing : null;
+  const rewardId = settings.orderStreak?.rewardItemId;
+  const canRedeem = streakReady && Boolean(rewardId) && cart.some((line) => line.itemId === rewardId);
+
+  const reward = canRedeem && redeemStreak;
+  const submitting = useRef(false);
+  const [retry, setRetry] = useState(0);
+  const serverPricing = latestPricing?.requestKey === quoteIdentity(cart, type, code, address, lang, reward) ? latestPricing : null;
   const serverDiscount = serverPricing?.discount;
-  const activeDiscount = serverDiscount ?? disc;
+  const activeDiscount = serverDiscount ?? (serverPricing ? { amount: 0, freeDelivery: false, title: "" } : disc);
   const deliveryFee = serverPricing?.deliveryFee ?? (type === "delivery" && !activeDiscount.freeDelivery ? settings.deliveryFee : 0);
   /* local math is a first-paint fallback only — checkout and the live quote use server pricing */
   const localTotal = Math.round((cartSubtotal + deliveryFee - activeDiscount.amount) * 100) / 100;
@@ -79,9 +85,6 @@ export default function OrderPage() {
     apiAccountStreak().then((row) => { if (live) setStreakReady(Boolean(row.rewardReady)); }).catch(() => { if (live) setStreakReady(false); });
     return () => { live = false; };
   }, [user, settings.orderStreak?.enabled]);
-  const rewardId = settings.orderStreak?.rewardItemId;
-  const canRedeem = streakReady && Boolean(rewardId) && cart.some((line) => line.itemId === rewardId);
-
   useEffect(() => {
     if (type !== "delivery" || address.trim()) return;
     const saved = user?.addresses?.find((item) => item.trim());
@@ -90,9 +93,10 @@ export default function OrderPage() {
 
   useEffect(() => {
     invalidatePricing();
-    const timer = window.setTimeout(() => { void priceCart(type, code || undefined, address || undefined, lang); }, 350);
+    if (shop.cartBusy || shop.cartOffline || shop.review) return;
+    const timer = window.setTimeout(() => { void priceCart(type, code || undefined, address || undefined, lang, reward); }, 350);
     return () => window.clearTimeout(timer);
-  }, [cart, type, code, address, lang, priceCart, invalidatePricing]);
+  }, [cart, type, code, address, lang, reward, retry, shop.cartBusy, shop.cartOffline, shop.review, priceCart, invalidatePricing]);
 
   const kuopioPostcode = /\b70\s?\d{3}\b/.test(address);
   const postalOk = type !== "delivery" || kuopioPostcode;
@@ -128,14 +132,15 @@ export default function OrderPage() {
     if (preErr) reasons.push(t(preErr));
     return reasons;
   }, [hoursReady, user, phoneOk, type, address, postalOk, minOk, settings.minOrder, deliveryTotal, tooFar, deliveryOn, closed, open.open, scheduled, unavailable, invalidCount, preErr, t]);
-  const canPay = !shop.cartBusy && hoursReady && payBlockers.length === 0 && !paying && cart.length > 0;
+  const canPay = !!serverPricing && !shop.cartOffline && !shop.review && !shop.cartBusy && hoursReady && payBlockers.length === 0 && !paying && cart.length > 0;
 
   const pay = async () => {
     if (!canPay) {
       if (payBlockers[0]) toast(payBlockers[0], "err");
       return;
     }
-    if (!user) return;
+    if (!user || submitting.current) return;
+    submitting.current = true;
     setPaying(true);
     try {
     if (type === "delivery" && !user.addresses.includes(address)) {
@@ -171,12 +176,24 @@ export default function OrderPage() {
       toast(t("order.placed"));
       router.push(`/track/${checkout.order.id}`);
     } catch (e) {
+      if ((e as Error).message === "payment.priceChanged") {
+        invalidatePricing();
+        setRetry(n => n + 1);
+      }
       if ((e as Error).message === "order.temporarilyClosed") void shop.closure.reload();
       toast(t((e as Error).message) ?? (e as Error).message, "err");
     } finally {
+      submitting.current = false;
       setPaying(false);
     }
   };
+
+  if (shop.cartOffline || shop.review) return (
+    <main className="container-x pt-32">
+      <p role="alert">{t(shop.cartOffline ? "cart.unavailable" : "cart.review")}</p>
+      <button className="min-h-11 underline" onClick={() => shop.setCartOpen(true)}>{t("cart.view")}</button>
+    </main>
+  );
 
   if (cart.length === 0)
     return (
@@ -403,7 +420,14 @@ export default function OrderPage() {
               {payBlockers.map((reason) => <li key={reason}>{reason}</li>)}
             </ul>
           )}
+          {!serverPricing && (
+            <div role="status" className="mt-3 text-sm font-bold">
+              {t(shop.priceFailed ? "cart.priceFailed" : "cart.checking")}
+              {shop.priceFailed && <button className="ml-2 min-h-11 underline" onClick={() => setRetry(n => n + 1)}>{t("cart.retry")}</button>}
+            </div>
+          )}
           <button
+            disabled={!canPay}
             onClick={() => { void pay(); }}
             aria-disabled={!canPay}
             className={cx(
@@ -411,7 +435,7 @@ export default function OrderPage() {
               canPay ? "bg-cherry-bright shadow-lift hover:-translate-y-0.5 hover:bg-cherry active:scale-[0.98]" : "bg-cherry/40 hover:bg-cherry/50"
             )}
           >
-            {paying ? `${t("order.paying")} 🔒` : `${t("order.pay")} · ${eur(total)}`}
+            {paying ? `${t("order.paying")} 🔒` : serverPricing ? `${t("order.pay")} · ${eur(total)}` : t("order.pay")}
           </button>
           <p className="mt-2 text-center text-[11px] text-cherry/50">
             {canPay ? t("order.secure") : t("order.payBlocked")}

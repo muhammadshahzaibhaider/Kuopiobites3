@@ -15,7 +15,7 @@ import WhatsAppIcon from "./WhatsAppIcon";
 
 export default function CartDrawer() {
   const {
-    cart, cartOpen, setCartOpen, setQty, removeLine, cartSubtotal, settings, adminItems,
+    cartOffline, cartBusy, review, acceptSaved, syncCart, cart, cartOpen, setCartOpen, setQty, removeLine, cartSubtotal, settings, adminItems,
     priceCart, serverPricing, cartIssuesDismissed, dismissCartIssues,
   } = useShop();
   const { t, lang } = useLang();
@@ -26,10 +26,10 @@ export default function CartDrawer() {
      and the postcode). Everywhere else, quote once when the drawer opens so a
      stale row is flagged before the customer reaches checkout. */
   useEffect(() => {
-    if (!cartOpen || !cart.length || pathname === "/order") return;
+    if (cartOffline || cartBusy || review || !cartOpen || !cart.length || pathname === "/order") return;
     const timer = window.setTimeout(() => { void priceCart("pickup", undefined, undefined, lang); }, 250);
     return () => window.clearTimeout(timer);
-  }, [cartOpen, cart.length, pathname, lang, priceCart]);
+  }, [cartOpen, cart.length, pathname, lang, priceCart, cartOffline, cartBusy, review]);
 
   const invalidCount = serverPricing?.invalidCount ?? 0;
   const subtotalShown = serverPricing?.subtotal ?? cartSubtotal;
@@ -82,7 +82,21 @@ export default function CartDrawer() {
             </div>
 
             <div className="min-h-0 flex-1 overflow-y-auto p-5">
-              {cart.length === 0 ? (
+              {(cartOffline || review) && (
+                <section className="mb-4 rounded-xl bg-gold/20 p-3 text-sm" role="alert">
+                  <p className="font-bold">{t(cartOffline ? "cart.unavailable" : "cart.review")}</p>
+                  {review?.lines.map((line, index) => (
+                    <div key={index} className="mt-2 [overflow-wrap:anywhere]">
+                      {line.qty} × {line.name} · {t(index < review.attempted ? "cart.checkLine" : "cart.unsent")}
+                      <CartLineDetails line={line} />
+                    </div>
+                  ))}
+                  <button disabled={cartBusy} className="min-h-11 font-bold underline" onClick={syncCart}>{t("cart.retry")}</button>
+                  {review && !cartOffline && <button disabled={cartBusy} className="ml-3 min-h-11 font-bold underline" onClick={acceptSaved}>{t("cart.accept")}</button>}
+                  {!!cart.length && <h3 className="font-bold">{t("cart.lastSaved")}</h3>}
+                </section>
+              )}
+              {cart.length === 0 ? cartOffline || review ? null : (
                 <div className="mt-16 text-center">
                   <div className="mx-auto grid h-20 w-20 place-items-center rounded-full bg-cream-deep text-4xl"></div>
                   <p className="mt-4 font-display text-xl font-black text-cherry">{t("cart.empty")}</p>
@@ -221,7 +235,7 @@ export default function CartDrawer() {
                   </p>
                 )}
                 <button
-                  disabled={unavailable.length > 0 || invalidCount > 0}
+                  disabled={cartBusy || cartOffline || !!review || unavailable.length > 0 || invalidCount > 0}
                   onClick={() => {
                     setCartOpen(false);
                     router.push("/order");

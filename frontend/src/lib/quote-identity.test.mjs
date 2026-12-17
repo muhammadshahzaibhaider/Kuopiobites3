@@ -13,3 +13,6 @@ test('changed cart selections and quantities invalidate an in-flight quote',()=>
  assert.notEqual(quoteIdentity([{...cart[0],pizza:{included:['tuna']}}],'pickup'),key);
  assert.equal(quoteIdentity([{...cart[0],unitPrice:12}],'pickup'),key);
 });
+test('reward redemption requires a new quote',()=>{
+ assert.notEqual(quoteIdentity(cart,'pickup'),quoteIdentity(cart,'pickup','','','en',true));
+});

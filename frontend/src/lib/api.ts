@@ -106,6 +106,7 @@ export const apiCustomers = () =>
 export type CartQuoteLine = Omit<CartLine, "unitPrice"> & { unitPrice: number | null; error: string | null };
 
 export type CartQuote = {
+  rewardApplied?: boolean;
   lines: CartQuoteLine[];
   subtotal: number;
   deliveryFee: number;
@@ -122,8 +123,8 @@ export type CartQuote = {
 
 /** Lenient quote: always 200, prices what it can and reports each bad line.
     Checkout (/api/checkout/session) remains strict — see apiCreateCheckoutSession. */
-export const apiPriceCart = (lines: CartLine[], type: "pickup" | "delivery", lang: "en" | "fi", code?: string, address?: string) =>
-  api<CartQuote>("/api/cart/price", { method: "POST", body: { lines, type, lang, code, address } });
+export const apiPriceCart = (lines: CartLine[], type: "pickup" | "delivery", lang: "en" | "fi", code?: string, address?: string, reward = false) =>
+  api<CartQuote>(reward ? "/api/cart/price?reward=1" : "/api/cart/price", { method: "POST", body: { lines, type, lang, code, address } });
 
 /* ── orders ────────────────────────────────────────────────────────────── */
 export type CheckoutInput = {
@@ -132,9 +133,10 @@ export type CheckoutInput = {
   lang?: "en" | "fi"; code?: string; redeemStreak?: boolean;
 };
 export const apiCreateOrder = (o: CheckoutInput) => api<Order>("/api/orders", { method: "POST", body: o });
-export const apiCreateCheckoutSession = async (o: CheckoutInput) => {
+export const apiCreateCheckoutSession = async (o: CheckoutInput, stillValid: () => boolean) => {
   const signature = JSON.stringify({ ...o, total: 0, address: o.type === "delivery" ? o.address : "" });
   const attemptId = await beginCheckout(signature);
+  if (!stillValid()) throw new Error("payment.priceChanged");
   try {
     const result = await api<{ mode: "stripe" | "demo"; url?: string; sessionId?: string; orderId?: string; order?: Order }>(
       "/api/checkout/session", { method: "POST", body: { ...o, attemptId } });

@@ -160,3 +160,22 @@ test("another customer cannot read a pending order and gets only public tracking
     assert.equal(Object.hasOwn(data, key), false, key);
   }
 });
+
+test("stale customer tabs cannot read a replacement cart or create a checkout",async()=>{
+  const headers={"x-cart-owner":"different-user","content-type":"application/json"};
+  const before=createCalls;
+  assert.equal((await fetch(origin+"/api/cart",{headers})).status,401);
+  assert.equal((await fetch(origin+"/api/checkout/session",{method:"POST",headers,body:JSON.stringify(body)})).status,401);
+  assert.equal(createCalls,before);
+});
+
+test("a new quote cannot reopen an unpaid checkout at a different amount",async()=>{
+  status="open";payment="unpaid";
+  order={id:"KB-fixture",total:12,checkoutSessionId:"cs_original",paymentStatus:"pending",createdAt:Date.now()};
+  hash=checkoutFingerprint({...customerOrderSchema.parse(body),total:0});
+  const response=await fetch(origin+"/api/checkout/session",{method:"POST",
+    headers:{"content-type":"application/json","x-cart-owner":"fixture-user","x-quoted-total":"1"},
+    body:JSON.stringify(body)});
+  assert.equal(response.status,400);
+  assert.equal((await response.json()).error,"payment.priceChanged");
+});

@@ -14,7 +14,7 @@ const origin = "http://127.0.0.1:" + server.address().port;
 const item = { id: "fixture", cat: "pizza2", desc: "mozzarella, salami", name: "Test pizza", prices: [{label:"Medium", value:10}] };
 const brunch = {id:"brunch",name:"Sunday brunch",cat:"specials",prices:[{label:"",value:10}],availability:{mode:"preorder_only"}};
 const puri = {id:"side",name:"Extra Puri",cat:"specials",prices:[{label:"",value:1}]};
-const user = { id: "fixture-user", name: "Fixture", favorites: [], addresses: [] };
+const user = { id: "fixture-user", name: "Fixture", email:"test@example.invalid", phone:"0401234567", favorites: [], addresses: [] };
 let browser;
 try {
   browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined });
@@ -23,6 +23,7 @@ try {
   page.setDefaultTimeout(6000);
   const errors = [];
   page.on("pageerror", e => errors.push(e.message));
+  let mode="", imports=0, checkouts=0;
   let signedIn = false, rows = [], writes = 0, fail = false, quotes = 0;
   await page.context().route("**/*", async route => {
     const req = route.request(), url = new URL(req.url()), path = url.pathname;
@@ -30,15 +31,28 @@ try {
     if (!path.startsWith("/api/")) return route.continue();
     const send = data => route.fulfill({ json:{data} });
     switch (path) {
-      case "/api/settings": return send({...DEFAULT_SETTINGS,preorder:{...DEFAULT_SETTINGS.preorder,enabled:true,slots:["12:00"]}});
+      case "/api/settings": return send({...DEFAULT_SETTINGS,hours:Object.fromEntries(Array.from({length:7},(_,i)=>[i,{open:"00:00",close:"23:59"}])),preorder:{...DEFAULT_SETTINGS.preorder,enabled:true,slots:["12:00"]}});
       case "/api/items": return send([item,brunch,puri]);
       case "/api/categories": return send([{id:item.cat,title:"Pizzas",en:"Pizzas"},{id:"specials",title:"Specials",en:"Specials"}]);
       case "/api/auth/session": return send({user:signedIn ? user : null,role:null});
       case "/api/auth/csrf": return send({csrfToken:"a".repeat(40)});
       case "/api/store-closure": return send({until:null,serverTime:Date.now()});
-      case "/api/cart": return send(rows);
+      case "/api/auth/logout": signedIn=false;rows=[];return send({ok:true});
+      case "/api/auth/login": signedIn=true;return send({user});
+      case "/api/checkout/session": checkouts++;return route.fulfill({status:503,json:{error:"test"}});
+      case "/api/cart":
+        if(req.method()==="PUT") imports++;
+        if(mode==="unavailable" || (mode==="import" && req.method()==="PUT"))
+          return route.fulfill({status:503,json:{error:"test"}});
+        return send(rows);
       case "/api/cart/price": {
         quotes++;
+        if(mode==="slow") await sleep(1200);
+        if(mode==="offline") return route.fulfill({status:503,json:{error:"test"}});
+        if(mode==="ambiguous") {
+          const line=req.postDataJSON().lines[0];
+          return send({lines:[line,line],total:10,subtotal:10,deliveryFee:0,vat:1,invalidCount:0});
+        }
         const lines = req.postDataJSON().lines.map(line => line.pizza?.builder ? { ...line, unitPrice:14 } : line);
         const total = lines.reduce((s,l)=>s+l.unitPrice*l.qty,0);
         return send({lines,total,subtotal:total,deliveryFee:0,vat:1,invalidCount:0});
@@ -47,10 +61,12 @@ try {
         const line = req.postDataJSON();
         writes++;
         await sleep(120);
-        if (fail) return route.fulfill({status:503,json:{error:"test"}});
+        if(mode==="expired") return route.fulfill({status:401,json:{error:"auth.required"}});
+        if (fail || (mode==="partial" && line.itemId==="side")) return route.fulfill({status:503,json:{error:"test"}});
         const prev = rows.find(l=>l.key===line.key);
         if (prev) prev.qty += line.qty;
         else rows.push(line);
+        if(mode==="lost") return route.abort();
         return send(rows);
       }
       default:
@@ -59,6 +75,7 @@ try {
           await sleep(75);
           if (req.method()==="PATCH") rows.find(l=>l.key===key).qty = req.postDataJSON().qty;
           if (req.method()==="DELETE") rows = rows.filter(l=>l.key!==key);
+          if(mode==="unavailable") return route.fulfill({status:503,json:{error:"test"}});
           return send(rows);
         }
         return send([]);
@@ -117,7 +134,9 @@ try {
   await page.getByText(/could not confirm/i).waitFor();
   assert.equal(await page.getByText("Added to cart",{exact:true}).count(),0);
   assert.equal(rows.length,1);
-  await button("Keep browsing").click();
+  await button("View cart").click();
+  await button("Keep saved cart").click();
+  await button("Close cart").click();
   fail=false;
   await add("Slice separately");
   await button("View cart").click();
@@ -191,6 +210,9 @@ try {
   await page.reload();
   await button(/Open cart, 2 items/).waitFor();
   assert.equal(writes,7);
+  await button(/Open cart, 2 items/).click();
+  await button("Keep saved cart").click();
+  await button("Close cart").click();
   console.log("PASS failed replay reports an error and does not increment again");
   fail=false;
   rows=[];
@@ -210,6 +232,126 @@ try {
   assert.deepEqual(rows.map(l=>l.note).sort(),["One","Two"]);
   assert.equal(writes,9);
   console.log("PASS two tabs persist distinct notes after refresh");
+  // Logout in a different tab must remove the previous owner's private notes.
+  await button(/Open cart, 2 items/).click();
+  await drawer.getByText(/Note for the kitchen/).first().waitFor();
+  const other=await context.newPage();
+  other.setDefaultTimeout(6000);
+  await other.goto(origin+"/account");
+  await other.getByRole("button",{name:"Sign out",exact:true}).last().click();
+  await until(()=>!signedIn);
+  await drawer.waitFor({state:"hidden"});
+  assert.equal(await page.getByText(/Note for the kitchen · One/).count(),0);
+  await other.close();
+  console.log("PASS sibling logout clears private cart");
+
+  await page.goto(origin+"/menu?cat=pizza2");
+  await add("First");
+  await button("Keep browsing").click();
+  await add("Second");
+  await page.getByRole("dialog").getByRole("link").first().click();
+  await page.waitForURL("**/login**");
+  await page.locator("form input[type=email]").first().fill(user.email);
+  await page.locator("form input[type=password]").first().fill("sample-not-real");
+  await page.locator("form").getByRole("button",{name:"Sign in",exact:true}).click();
+  await page.waitForURL("**/menu**");
+  await button("View cart").waitFor();
+  assert.deepEqual(rows.map(l=>l.note),["First","Second"]);
+  await page.reload();
+  await button(/Open cart, 2 items/).waitFor();
+  assert.equal(writes,11);
+  console.log("PASS two guest selections through sign-in, reload once");
+
+  mode="partial";
+  rows=[];
+  const group=async()=>{
+    await page.goto(origin+"/menu?cat=specials");
+    await page.locator("#mi-brunch").getByText(brunch.name,{exact:true}).click();
+    await popup.getByRole("button",{name:"12:00",exact:true}).click();
+    await popup.getByRole("button",{name:"Increase"}).last().click();
+    await popup.getByRole("button",{name:/^Pre-order/}).click();
+  };
+  await group();
+  await page.getByText(/could not confirm/i).waitFor();
+  assert.deepEqual(rows.map(l=>l.itemId),["brunch"]);
+  mode="";
+  await group();
+  await drawer.getByText(/Compare your requested/).waitFor();
+  assert.equal(writes,13);
+  assert.equal(rows[0].qty,1);
+  assert.ok(await drawer.getByRole("button",{name:/Checkout/}).isDisabled());
+  await button("Keep saved cart").click();
+  await button("Close cart").click();
+  console.log("PASS partial group requires review, retry cannot double main");
+
+  rows=[];
+  mode="lost";
+  await page.goto(origin+"/menu?cat=pizza2");
+  await add("Lost response");
+  await page.getByText(/could not confirm/i).waitFor();
+  mode="";
+  await page.reload();
+  await button(/Open cart, 1 item/).click();
+  await button("Keep saved cart").click();
+  assert.equal(rows[0].qty,1);
+  assert.equal(writes,14);
+  mode="unavailable";
+  await drawer.getByRole("button",{name:"Increase"}).first().click();
+  await drawer.getByText(/could not be refreshed/).waitFor();
+  assert.match(await drawer.innerText(),/Lost response/);
+  mode="";
+  await drawer.getByRole("button",{name:"Check again"}).click();
+  await drawer.getByText(/could not be refreshed/).waitFor({state:"hidden"});
+  assert.equal(rows[0].qty,2);
+  console.log("PASS lost response and failed read preserve saved cart");
+  mode="import";
+  await page.evaluate(line=>localStorage.setItem("kb_cart",JSON.stringify([line])),legacy);
+  await page.reload();
+  await page.getByText(/could not confirm/i).waitFor();
+  assert.ok(await page.evaluate(()=>localStorage.getItem("kb_cart")));
+  mode="";
+  await page.reload();
+  await button(/Open cart, 2 items/).click();
+  await button("Keep saved cart").click();
+  assert.equal(imports,1);
+  console.log("PASS failed legacy import retained without duplicate replay");
+
+  mode="slow";
+  const pay=button(/Pay securely/);
+  const requested = page.waitForRequest("**/api/cart/price");
+  await page.goto(origin+"/order");
+  await pay.waitFor();
+  await requested;
+  assert.ok(await pay.isDisabled());
+  await page.waitForFunction(()=>document.querySelector("button[aria-disabled=false]")?.textContent?.includes("Pay securely") ||
+    [...document.querySelectorAll("button")].some(b=>b.textContent.includes("Pay securely")&&!b.disabled));
+  for (mode of ["offline","ambiguous"]) {
+    await page.reload();
+    await page.getByText(/Prices unavailable/).waitFor();
+    assert.ok(await pay.isDisabled());
+  }
+  mode="";
+  await button("Check again").click();
+  await page.locator('button[aria-disabled=false]').filter({hasText:"Pay securely"}).waitFor();
+  assert.equal(checkouts,0);
+  const checkoutResponse=page.waitForResponse("**/api/checkout/session");
+  const checkout=page.waitForRequest("**/api/checkout/session");
+  await pay.evaluate(b=>{ b.click(); b.click(); });
+  const placed=await checkout;
+  assert.equal(placed.headers()["x-cart-owner"],user.id);
+  assert.equal(placed.headers()["x-quoted-total"],"1");
+  assert.equal(placed.postDataJSON().total,rows[0].unitPrice*2);
+  await checkoutResponse;
+  assert.equal(checkouts,1);
+  console.log("PASS checkout blocks delayed, failed and ambiguous quotes then recovers");
+
+  await page.goto(origin+"/menu?cat=pizza2");
+  await button(/Open cart, 2 items/).waitFor();
+  mode="expired";
+  await add("expired");
+  await button(/Open cart, 2 items/).waitFor({state:"hidden"});
+  assert.equal(await page.getByText("Added to cart",{exact:true}).count(),0);
+  console.log("PASS expired session clears cart without false confirmation");
   assert.deepEqual(errors,[]);
 } catch (error) {
   console.error(error);

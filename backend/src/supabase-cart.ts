@@ -31,16 +31,6 @@ export async function listCart(customerId: string): Promise<CartLine[]> {
   return (data ?? []).map(toLine);
 }
 
-/** Never throws: cart problems must not blank the page. */
-export async function safeListCart(requestId: string, customerId: string): Promise<CartLine[]> {
-  try {
-    return await listCart(customerId);
-  } catch (error) {
-    safeLogError(requestId, error instanceof Error ? error : new Error("cart load failed"));
-    return [];
-  }
-}
-
 /**
  * Adds quantity only for the same configuration. The RPC performs the atomic increment.
  * Returns { qty } on success or false when the menu item is unknown.

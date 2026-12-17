@@ -43,3 +43,9 @@ test("old and new clients, forged keys, merge and ownership use the same identit
   assert.equal(imported.length,4);
   assert.deepEqual(imported.slice(2).map(l=>l.note),["one","two"]);
 });
+
+test("failed reads are not empty carts",async t=>{
+  const q={select:()=>q,eq:()=>q,order:()=>q,limit:()=>({error:{message:"read unavailable"}})};
+  t.mock.method(db,"from",()=>q);
+  await assert.rejects(listCart("A"),/read unavailable/);
+});

@@ -1,6 +1,27 @@
 # Cart accuracy and customer summaries
 
-## Decision and change record · 17 December 2026
+## Follow-up audit fixes · 17 December 2026
+
+The owner authorized changes only on PR #77 and chose manual review for uncertain saves. No database migration or production write. This section supersedes the original implementation notes and test counts below.
+
+- Customer tabs receive a change signal without customer details. Invalidate in-memory data, local forms and in-flight work on sign-out, owner change or 401. Visibility checks revalidate the session. The API compares an optional expected owner against the authenticated principal and rejects mismatches. It never grants access from that header.
+- Guest actions are queued separately from favorites. Match full selections, combine identical quantities, check every required line in the final response and record an owner-bound review before writing. A read failure now returns an API error. Uncertain writes remain blocked for review across refresh. Check again performs a read. Keep saved cart explicitly acknowledges the saved quantities. Re-add only missing products after review. A legacy import is marked before submission and retained until verification or acknowledgment. No automatic retry of ambiguous increments.
+- The quote must correspond to the current cart, delivery inputs, language, promo and reward. The server calculates reward amounts and refuses changed totals for updated clients before creating an order or returning a stale open checkout URL. Paid retry reconciliation remains available. The quote must be current at submission, including after asynchronous profile and checkout preparation.
+- Scope covers the store, recovery helpers, request transport, quote identity and API, cart drawer, checkout, EN/FI text, Express handlers and cart reads. Regression coverage includes the cart browser suite, quote identity, checkout route, and cart adapter tests. No packages, schema, Render settings, kitchen workflow, webhook or payment formula changes.
+
+### Release decision
+
+Hold merge. Both Render roots follow main. Deploy the API first when separately authorized and verify the expected-owner and changed-price guards before exposing the frontend. Automatic deployments may overlap, so confirm rollout control and rollback in isolation first. Older clients lack the new protections. On regression restore the previous frontend before reverting the API. No database rollback is needed.
+
+Grouped additions remain sequential. The review step cannot guarantee exactly-once persistence across devices or reconstruct previously lost selections. Session recovery depends on browser storage. A confirmed lost response must be compared with current saved quantities. Do not resubmit the full group automatically. No live customer order, payment or production data was used.
+
+### Local evidence
+
+The commands below were rerun using the same disposable setup. Backend npm test returned 232 passed, 0 failed, 0 skipped. Frontend unit tests returned 55 passed and catalogue tests returned 3 passed. Production build generated 19 pages, 335 EN/FI keys. TypeScript checks passed. The isolated checkout harness used actual API handlers, PostgreSQL and a payment stub. A stale quote was rejected before creating a session. A legacy input of €30 still repriced to €34. The simulated paid ticket retained both notes and topping quantities. Repeated events preserved the new cart row. Injected read failure returned HTTP 500 while three rows remained saved.
+
+Local Website Notice continues to time out on the same admin navigation obstruction as main. The hosted Stripe test-mode flow, isolated hosted login, rolling deployment and rollback were not executed. A separate reviewer should replay the partial preorder, failed import, delayed logout, account switch, stale quote, open checkout and duplicate event cases before release.
+
+## Original decision and change record · 17 December 2026
 
 Owner approved one review branch for the four cart defects, customer-visible details, accurate confirmations and isolated tests. Base `77a70643839f7e8d9c2b50c7af3fd52cf6f1a715`. No release authorization. No previous decision log was found. This is the local decision record for this feature.
 
