@@ -1,0 +1,70 @@
+# Cart accuracy and customer summaries
+
+## Decision and change record · 17 December 2026
+
+Owner approved one review branch for the four cart defects, customer-visible details, accurate confirmations and isolated tests. Base `77a70643839f7e8d9c2b50c7af3fd52cf6f1a715`. No release authorization. No previous decision log was found. This is the local decision record for this feature.
+
+| Verified finding | Change | Evidence |
+| --- | --- | --- |
+| Pizza selections and line notes bypass ordinary options. The old drawer and checkout omitted them. | Reuse one EN/FI details component in both views and the confirmation. Include builder picks, included and extra toppings, counts, regular choices, notes and slots. | PizzaSheet, ItemModal, CartDrawer, order page and CartLineDetails. Browser fixtures with double and triple toppings. |
+| The old 100-character key ignored pizza, notes and time. A matching stored key increments only quantity. | Both Render roots derive the same versioned SHA-256 key from sorted raw choices, duplicate counts, item, variant, note and slot. Existing matching legacy keys are checked against the owner's stored row before reuse. New keys use 67 characters. | Cross-root identity tests, real local PostgreSQL RPC, mixed-version simulation. |
+| The first same-size product could win over an exact price match. | Require a unique exact key, product and variant. Treat missing or ambiguous matches as invalid. Keep server price formulas intact. | Isolated baseline returned 10 instead of 12. Updated tests retain 12 and reject ambiguous quotes. Browser fixtures verify separate €36 and €14 lines. |
+| A guest saw success before any save. A preorder add-on overwrote the first pending item. | Hold the main product and sides together until login. Serialize writes, wait for matching saved data, report failed saves, suppress stale receipts, and pause payment while writes are pending. | Guest regression failed on the old build with one success and zero writes. Chromium now covers replay, failed saves, two tabs and rapid edits. |
+
+Only stored choices are displayed. A free-text note is a request, never a guaranteed ingredient removal. No invented add-on prices. Existing server line totals and discounts remain the price source. No additional requests to render the summary. A legacy-key add can require one ownership and configuration lookup. Recovery may read the cart once. The WhatsApp link still omits structured pizza selections and notes. Do not add private instructions to that URL without a separate privacy decision.
+
+## Scope
+
+- **Identity and storage.** Both `src/lib/cart-identity.ts` files live inside independent Render build roots. Backend `server.ts` parses before computing identity and uses Express-decoded route keys once. `supabase-cart.ts` checks owner and contents before accepting a legacy key. Same routes, session enforcement and database RPC.
+- **Customer state.** Frontend `src/lib/store.tsx`, `cart-lines.ts`, and `i18n.tsx` handle saves, legacy imports, quote matching, translations and feedback. `components/ItemModal.tsx`, `PizzaSheet.tsx`, `PreorderSheet.tsx` defer success to the store. Favorites already reuse these sheets.
+- **Display.** Frontend `src/components/CartLineDetails.tsx`, `CartDrawer.tsx`, `LoginGate.tsx`, `chrome.tsx` and `src/app/order/page.tsx` reuse the drawer, existing labels and live cart state. The confirmation holds item references and added quantities. A thumbnail width constraint leaves room for text.
+- **Evidence.** Backend `test/cart-identity.test.mjs`, frontend `src/lib/cart-identity.test.mjs`, `scripts/test-cart-summary.mjs`, and this record. No dependencies, migrations, policies, hosting settings, payment provider, kitchen, discounts or delivery rules changed.
+
+## Executed QA
+
+Node 24.24.0, local PostgreSQL 17.12, Chromium 143, synthetic accounts and mocked network boundaries. Run each group from its service directory. Use only a disposable database for the backend database suite. The CI workflow provisions one. Local tests used an equivalent fresh loopback cluster with the repository fixtures and ordered migrations.
+
+| Command | Observed result |
+| --- | --- |
+| Both roots · `npm ci --no-audit --no-fund --fetch-retries=1 --maxsockets=24` | Locked installs completed. No manifest or lockfile changes. |
+| Backend · `npm test` with disposable database configured | Baseline 228 passed. Branch 229 passed, 0 failed, 0 skipped. Without a test database the baseline skipped 42. |
+| Backend · `npx --no-install tsc --noEmit` | Exit 0 |
+| Backend · `npm run security-check` with local mock settings and menu, API started via `node --import tsx src/server.ts` | Health, repricing, ignored legacy metadata and strict quote envelope passed. Separate order ownership check skipped. The sandbox disallowed the tsx CLI pipe on npm start. |
+| Frontend · `node --experimental-strip-types --test src/admin/*.test.mjs src/lib/*.test.mjs` | Baseline 50 passed. Branch 54 passed, 0 failed, 0 skipped. |
+| Frontend · `npm run typecheck`, `npm run check-i18n`, `npm run build` | Exit 0. 325 EN/FI keys. 19 static pages. Existing React 18 deprecation warning. |
+| Frontend · `npx --no-install playwright test scripts/catalogue.spec.mjs --workers=1 --output=/tmp/qa-catalogue-output` | 3 passed |
+| Frontend · `node --experimental-strip-types scripts/test-cart-summary.mjs` | Confirmed guest gate, successful and failed replay, quantity and removal, two tabs after refresh, mixed legacy and builder rows, notes, counts, translated summary and separate prices. Drawer and checkout checked at 320, 375, 390, 430, 768, 1024 and 1440 pixels. |
+| Frontend · `node --experimental-strip-types scripts/test-preorder-cutoff.mjs` | Open sheet drops the expired Sunday. |
+| Frontend · `node --experimental-strip-types scripts/test-order-workflows.mjs` | Passed fixture payment return, closure, kitchen, outage, order transitions and staff session cases. |
+| Frontend · `node --experimental-strip-types scripts/test-order-feedback.mjs` and `node --experimental-strip-types scripts/test-notify-browser.mjs` | Passed feedback and audio/CSP scenarios. |
+| Frontend · `node --experimental-strip-types scripts/test-website-notice.mjs` | **Failed on both base and branch.** At Enable notice the admin navigation intercepted the pointer for 8 seconds. No admin edits. |
+| Repository · `git diff --cached --check` | Exit 0 |
+
+Browser runs used PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH=/tmp/chromium. The new script accepts an optional CART_SCREENSHOTS directory. Existing Next standalone startup warning was observed. No configured lint script was found.
+
+Additional isolated checks used the actual add_cart_line RPC with concurrent inputs in a temporary cluster. With test table grants, the owner's read, update and delete succeeded. A second identity could neither see nor change those rows. These checks establish local behavior only.
+
+| Selection keys and storage adapter | Three additions with notes A, B, A |
+| --- | --- |
+| Previous / previous | A × 3, reproduced defect |
+| Previous / updated | A × 2, B × 1 |
+| Updated / previous | A × 2, B × 1 |
+| Updated / updated | A × 2, B × 1 |
+
+This simulation used the original key expression and both versions of the actual storage adapter against a synthetic RPC. It does not reproduce a rolling Render deployment. An old browser can still display stale or incomplete details until refreshed. Returning both services to the old build restores the original defect. Previously merged details cannot be reconstructed.
+
+## Release gate and independent review pack
+
+**Hold merge.** Review the PR Files changed tab against the base. The author's review is not independent. Check legacy row equivalence, quote ambiguity, session transitions, response ordering and the database cleanup dependency on key and quantity. Multiple preorder writes are sequential, not atomic. If one fails, check the saved cart before trying again. Legacy imports and pending increments are not blindly retried after an uncertain response. An interrupted request needs verification. Cross-tab changes are checked after reload, not live broadcast.
+
+**Reviewer prompt**
+
+> Independently review this complete diff against main. Try to make different notes or toppings merge, identical choices split, a stale response overwrite another session, a failed save show success, or a quote attach to the wrong line. Test an old cart and a legacy browser during each rollout and rollback order. Exercise two-tab quantity changes, partial preorder persistence, lost responses, discounts, paid cleanup and kitchen details. Check privacy in URLs and logs. Give file and line evidence, exact reproduction steps and a release decision.
+
+**NOT EXECUTED** on hosted staging or live accounts. Before release, use a separate preview with synthetic customers and Stripe test mode. Add two equally sized pizzas with different toppings and notes, one meal with a drink, and a guest preorder with a side. Confirm reload, quantity and removal affect the intended line. Test both languages and a narrow screen. Interrupt login and cart writes. Check the cart against the quote, test checkout, verified webhook, kitchen ticket and cart cleanup. Repeat with the other account and an older tab. Validate pickup, delivery, rewards and preorder restrictions. Do not merge if any order, payment, ownership or price inconsistency remains.
+
+## Deployment and rollback cards
+
+After separate release approval, confirm a time outside ordering hours and record the current live deploy IDs of Kuopiobites3-1 and kuopiobites-api. Both track main with automatic deployment. In GitHub verify the reviewed head and checks before the Owner merges. In Render watch both Events pages for the intended commit and Live status. Do not force simultaneous deploys. Use staging for test payments. For 15 minutes check public menu availability, error rates on cart and quote routes, existing order transitions, kitchen freshness and payment callbacks without logging customer details.
+
+On lost selections, wrong totals, broken login, checkout failure or missing paid tickets, roll back the affected Render service to its recorded previous live deployment first. If both are affected, restore both. Verify automatic deploy settings after rollback. Revert the PR through a reviewed GitHub revert to realign main. No database rollback. Never delete saved carts. Recheck the two services and reconcile affected orders before further rollout.
