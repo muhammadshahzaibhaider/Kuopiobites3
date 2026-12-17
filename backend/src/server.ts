@@ -1026,19 +1026,14 @@ app.get("/api/cart", requireCustomer, wrap(async (req, res) => {
 }));
 
 app.post("/api/cart/lines", requireCustomer, wrap(async (req, res) => {
-  /* The deterministic merge key is derived server-side when the client did
-     not send one, so direct API callers get the same idempotent stacking. */
-  const rawBody = (req.body ?? {}) as Record<string, unknown>;
-  if (typeof rawBody.key !== "string" || !rawBody.key.length)
-    rawBody.key = `${rawBody.itemId ?? ""}|${rawBody.variantLabel ?? ""}|${JSON.stringify(rawBody.options ?? [])}`.slice(0, 100);
-  const line = cartLineSchema.parse(rawBody) as unknown as CartLine;
+  const line = cartLineSchema.parse(req.body) as unknown as CartLine;
   const added = await addCartLine(currentAuth(req)!.sub, line);
   if (!added) return fail(res, 404, "item.notFound");
   ok(res, await safeListCart((req as any).requestId || "unknown", currentAuth(req)!.sub), 201);
 }));
 
 app.patch("/api/cart/lines/:key", requireCustomer, wrap(async (req, res) => {
-  const key = z.string().min(1).max(120).parse(decodeURIComponent(req.params.key));
+  const key = z.string().min(1).max(120).parse(req.params.key);
   const body = cartQtySchema.parse(req.body);
   const found = await setCartLineQty(currentAuth(req)!.sub, key, body.qty);
   if (!found && body.qty > 0) return fail(res, 404, "cart.lineNotFound");
@@ -1046,7 +1041,7 @@ app.patch("/api/cart/lines/:key", requireCustomer, wrap(async (req, res) => {
 }));
 
 app.delete("/api/cart/lines/:key", requireCustomer, wrap(async (req, res) => {
-  const key = z.string().min(1).max(120).parse(decodeURIComponent(req.params.key));
+  const key = z.string().min(1).max(120).parse(req.params.key);
   await removeCartLine(currentAuth(req)!.sub, key);
   ok(res, await safeListCart((req as any).requestId || "unknown", currentAuth(req)!.sub));
 }));
@@ -1059,12 +1054,7 @@ app.delete("/api/cart", requireCustomer, wrap(async (req, res) => {
 /* One-time import of a pre-login/local cart after sign-in. Unknown items are
    skipped; the request only ever touches the session owner's rows. */
 app.put("/api/cart", requireCustomer, wrap(async (req, res) => {
-  const rawBody = (req.body ?? {}) as { lines?: Record<string, unknown>[] };
-  for (const line of rawBody.lines ?? []) {
-    if (typeof line.key !== "string" || !line.key.length)
-      line.key = `${line.itemId ?? ""}|${line.variantLabel ?? ""}|${JSON.stringify(line.options ?? [])}`.slice(0, 100);
-  }
-  const body = cartMergeSchema.parse(rawBody);
+  const body = cartMergeSchema.parse(req.body);
   const lines = await mergeCartLines((req as any).requestId || "unknown", currentAuth(req)!.sub, body.lines as unknown as CartLine[]);
   ok(res, lines);
 }));
