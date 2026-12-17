@@ -15,6 +15,7 @@ const item = { id: "fixture", cat: "pizza2", desc: "mozzarella, salami", name: "
 const brunch = {id:"brunch",name:"Sunday brunch",cat:"specials",prices:[{label:"",value:10}],availability:{mode:"preorder_only"}};
 const puri = {id:"side",name:"Extra Puri",cat:"specials",prices:[{label:"",value:1}]};
 const user = { id: "fixture-user", name: "Fixture", email:"test@example.invalid", phone:"0401234567", favorites: [], addresses: [] };
+const userB = { ...user, id:"fixture-user-b", name:"Second fixture", email:"other@example.invalid" };
 let browser;
 try {
   browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined });
@@ -25,6 +26,9 @@ try {
   page.on("pageerror", e => errors.push(e.message));
   let mode="", imports=0, checkouts=0;
   let signedIn = false, rows = [], writes = 0, fail = false, quotes = 0;
+  let splitAccounts = false, activeUser = user;
+  let favoriteGate;
+  const accountRows = new Map();
   await page.context().route("**/*", async route => {
     const req = route.request(), url = new URL(req.url()), path = url.pathname;
     if (url.origin !== origin) return route.abort();
@@ -34,11 +38,23 @@ try {
       case "/api/settings": return send({...DEFAULT_SETTINGS,hours:Object.fromEntries(Array.from({length:7},(_,i)=>[i,{open:"00:00",close:"23:59"}])),preorder:{...DEFAULT_SETTINGS.preorder,enabled:true,slots:["12:00"]}});
       case "/api/items": return send([item,brunch,puri]);
       case "/api/categories": return send([{id:item.cat,title:"Pizzas",en:"Pizzas"},{id:"specials",title:"Specials",en:"Specials"}]);
-      case "/api/auth/session": return send({user:signedIn ? user : null,role:null});
+      case "/api/auth/session": return send({user:signedIn ? activeUser : null,role:null});
       case "/api/auth/csrf": return send({csrfToken:"a".repeat(40)});
       case "/api/store-closure": return send({until:null,serverTime:Date.now()});
-      case "/api/auth/logout": signedIn=false;rows=[];return send({ok:true});
-      case "/api/auth/login": signedIn=true;return send({user});
+      case "/api/auth/logout": signedIn=false;if(!splitAccounts) rows=[];return send({ok:true});
+      case "/api/auth/login": {
+        if (splitAccounts) {
+          accountRows.set(activeUser.id,rows);
+          activeUser=req.postDataJSON().email===userB.email ? userB : user;
+          rows=accountRows.get(activeUser.id) ?? [];
+        }
+        signedIn=true;
+        return send({user:activeUser});
+      }
+      case "/api/favorites/merge": {
+        if (favoriteGate) await Promise.race([favoriteGate,sleep(10000)]);
+        return send({favorites:req.postDataJSON().itemIds ?? []});
+      }
       case "/api/checkout/session": checkouts++;return route.fulfill({status:503,json:{error:"test"}});
       case "/api/cart":
         if(req.method()==="PUT") imports++;
@@ -352,6 +368,164 @@ try {
   await button(/Open cart, 2 items/).waitFor({state:"hidden"});
   assert.equal(await page.getByText("Added to cart",{exact:true}).count(),0);
   console.log("PASS expired session clears cart without false confirmation");
+
+  // Separate authenticated identities with independent carts. The actual UI
+  // login/logout invokes the same change notifications as production.
+  mode=""; signedIn=false; rows=[]; splitAccounts=true;
+  await page.evaluate(()=>sessionStorage.clear());
+  const loginAs=async(target,who)=>{
+    const sessionResponse=target.waitForResponse("**/api/auth/session");
+    await target.goto(origin+"/login?next=%2Fmenu");
+    await sessionResponse;
+    await target.locator("form input[type=email]").first().fill(who.email);
+    await target.locator("form input[type=password]").first().fill("sample-not-real");
+    const loginResponse=target.waitForResponse("**/api/auth/login");
+    await target.locator("form").getByRole("button",{name:"Sign in",exact:true}).click();
+    assert.ok((await loginResponse).ok());
+    await target.waitForURL("**/menu**");
+  };
+  const logoutFrom=async(target)=>{
+    await target.goto(origin+"/account");
+    await target.getByRole("button",{name:"Sign out",exact:true}).last().click();
+    await until(()=>!signedIn);
+  };
+  await page.goto(origin+"/menu?cat=pizza2");
+  await button("Cart – log in to use it").waitFor();
+  await add("Other-tab guest first");
+  await button("Keep browsing").click();
+  await add("Other-tab guest second");
+  await page.getByText("Log in to keep going").waitFor();
+  const sibling=await context.newPage();
+  sibling.setDefaultTimeout(6000);
+  const initialWrites=writes;
+  await loginAs(sibling,user);
+  await page.getByText("Log in to keep going").waitFor({state:"hidden"});
+  assert.equal(await page.evaluate(()=>JSON.parse(sessionStorage.getItem("kb_pending_action")).length),2);
+  await page.reload();
+  await button("View cart").waitFor();
+  assert.deepEqual(rows.map(l=>l.note),["Other-tab guest first","Other-tab guest second"]);
+  assert.equal(writes,initialWrites+2);
+  await page.reload();
+  await button(/Open cart, 2 items/).waitFor();
+  assert.equal(writes,initialWrites+2);
+  console.log("PASS sibling sign-in retains both guest picks and replays once");
+
+  mode="partial";
+  await group();
+  await page.getByText(/could not confirm/i).waitFor();
+  assert.equal(rows.find(l=>l.itemId==="brunch").qty,1);
+  assert.ok(!rows.some(l=>l.itemId==="side"));
+  await button("View cart").click();
+  await drawer.getByText(/Compare your requested/).waitFor();
+  mode="";
+  await logoutFrom(sibling);
+  await drawer.waitFor({state:"hidden"});
+  await button("Cart – log in to use it").waitFor();
+  assert.ok(await page.evaluate(()=>JSON.parse(sessionStorage.getItem("kb.cart.review")).some(r=>r.owner==="fixture-user")));
+  const beforeSwitch=writes;
+  await loginAs(page,userB);
+  await button(/Open cart, 0 items/).waitFor();
+  await button(/Open cart, 0 items/).click();
+  assert.doesNotMatch(await drawer.innerText(),/Other-tab guest|Compare your requested|Sunday brunch|Extra Puri/i);
+  assert.equal(writes,beforeSwitch);
+  await button("Close cart").click();
+  // A second owner's failed write must not overwrite the first owner's journal.
+  mode="lost";
+  await page.goto(origin+"/menu?cat=pizza2");
+  await add("Second owner's own recovery");
+  await page.getByText(/could not confirm/i).waitFor();
+  mode="";
+  await logoutFrom(page);
+  await loginAs(page,user);
+  await button(/Open cart, 3 items/).click();
+  await drawer.getByText(/Compare your requested/).waitFor();
+  assert.match(await drawer.innerText(),/Extra Puri/);
+  assert.doesNotMatch(await drawer.innerText(),/Second owner's own recovery/);
+  assert.ok(await drawer.getByRole("button",{name:/Checkout/}).isDisabled());
+  assert.equal(writes,beforeSwitch+1);
+  await button("Keep saved cart").click();
+  assert.equal(rows.find(l=>l.itemId==="brunch").qty,1);
+  await button("Close cart").click();
+  await logoutFrom(page);
+  await loginAs(page,userB);
+  await button(/Open cart, 1 items?/).click();
+  await drawer.getByText(/Compare your requested/).waitFor();
+  assert.match(await drawer.innerText(),/Second owner's own recovery/);
+  assert.doesNotMatch(await drawer.innerText(),/Sunday brunch|Extra Puri|Other-tab guest/);
+  assert.equal(writes,beforeSwitch+1);
+  await button("Keep saved cart").click();
+  await button("Close cart").click();
+  console.log("PASS sibling logout retains manual review, accounts cannot read or overwrite each other's records");
+
+  // If the first cart read fails, a claimed guest action belongs only to
+  // the first account and must not be replayed to a subsequent account.
+  await logoutFrom(page);
+  await page.goto(origin+"/menu?cat=pizza2");
+  await add("First owner interrupted login");
+  await button("Keep browsing").click();
+  mode="unavailable";
+  await loginAs(page,user);
+  await page.getByText(/could not confirm/i).waitFor();
+  const pendingWrites=writes;
+  await logoutFrom(page);
+  mode="";
+  await loginAs(page,userB);
+  await button(/Open cart, 1 items?/).waitFor();
+  assert.equal(writes,pendingWrites);
+  assert.ok(!rows.some(l=>l.note==="First owner interrupted login"));
+  await logoutFrom(page);
+  await loginAs(page,user);
+  await button("View cart").waitFor();
+  assert.equal(rows.filter(l=>l.note==="First owner interrupted login").length,1);
+  assert.equal(writes,pendingWrites+1);
+  await page.reload();
+  await button(/Open cart, 4 items/).waitFor();
+  assert.equal(writes,pendingWrites+1);
+  console.log("PASS interrupted first account hydration cannot replay guest picks into another account");
+
+  // A guest can still use the menu while the verified session hydrates.
+  // An action queued during a slow favorites merge belongs to that owner.
+  await logoutFrom(page);
+  await page.evaluate(()=>sessionStorage.setItem("kb_pending_action",JSON.stringify([{kind:"favorite",itemId:"fixture"}])));
+  let releaseFavorites;
+  favoriteGate=new Promise(resolve=>{releaseFavorites=resolve});
+  const favoritesRequest=page.waitForRequest("**/api/favorites/merge");
+  signedIn=true;
+  await page.goto(origin+"/menu?cat=pizza2");
+  await favoritesRequest;
+  const hydrationWrites=writes;
+  await add("Late pick during authenticated hydration");
+  await button("Keep browsing").click();
+  assert.ok(await page.evaluate(()=>JSON.parse(sessionStorage.getItem("kb_pending_action")).some(a=>a.line?.note==="Late pick during authenticated hydration" && a.owner==="fixture-user")));
+  releaseFavorites();
+  favoriteGate=null;
+  await button("View cart").waitFor();
+  assert.equal(rows.filter(l=>l.note==="Late pick during authenticated hydration").length,1);
+  assert.equal(writes,hydrationWrites+1);
+  const savedPick=rows.find(l=>l.note==="Late pick during authenticated hydration");
+  // Simulate a reload between the journal write and removal of the guest
+  // queue. Acknowledgment must never resubmit that exact transferred intent.
+  await page.evaluate(({owner,line})=>{
+    sessionStorage.setItem("kb_pending_action",JSON.stringify([{kind:"cart",id:"transferred-pick",owner,line}]));
+    sessionStorage.setItem("kb.cart.review",JSON.stringify([{owner,lines:[line],attempted:1,pendingIds:["transferred-pick"]}]));
+  },{owner:user.id,line:savedPick});
+  await page.reload();
+  await button(/Open cart, 5 items/).click();
+  await drawer.getByText(/Compare your requested/).waitFor();
+  await button("Keep saved cart").click();
+  await button("Close cart").click();
+  await page.reload();
+  await button(/Open cart, 5 items/).waitFor();
+  assert.equal(writes,hydrationWrites+1);
+  assert.equal(rows.find(l=>l.key===savedPick.key).qty,1);
+  console.log("PASS interrupted guest-to-journal transfer cannot duplicate saved items");
+  await logoutFrom(page);
+  await loginAs(page,userB);
+  await button(/Open cart, 1 items?/).waitFor();
+  assert.equal(writes,hydrationWrites+1);
+  assert.ok(!rows.some(l=>l.note==="Late pick during authenticated hydration"));
+  await sibling.close();
+  console.log("PASS late guest actions during verified hydration are bound and saved only to that owner");
   assert.deepEqual(errors,[]);
 } catch (error) {
   console.error(error);

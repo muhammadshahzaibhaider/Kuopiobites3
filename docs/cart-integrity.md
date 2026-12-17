@@ -1,5 +1,15 @@
 # Cart accuracy and customer summaries
 
+## Independent-review follow-up · 17 December 2026
+
+The owner approved two further cart recovery fixes in the existing PR. Session invalidation still clears the displayed account, cart, order history and forms immediately. It no longer deletes anonymous guest intentions or the matching account's recovery record. Guest actions receive stable IDs and are bound to the authenticated owner before hydration network reads. Actions that arrive during hydration are also bound to that owner; another account cannot replay them. Each account's uncertain-write journal is kept separately in this tab, and the exact transferred guest IDs are retired before writing or on explicit acknowledgment. No ambiguous increment is automatically retried.
+
+The independent reviewer identified and re-reviewed the late-hydration ownership race. All changes are limited to the existing frontend store, recovery helper, browser regression and this decision record. No dependency, database schema, backend or Render configuration changes. Browser coverage exercises cross-tab sign-in, two independent accounts, partial preorder review after sign-out, interrupted hydration, and interruption between journaling and consuming guest intentions.
+
+Recovery is browser-tab scoped, not a durable server transaction. The matching account can see its requested details after reauthentication; another account cannot see them through the application or submit them. Local session storage is not protection against someone with access to the same browser's developer tools, and notes remain there until review or tab closure. Do not use shared devices for sensitive notes. No migration was authorized. Hosted Stripe test-mode checkout and staged deployment/rollback remain release gates; do not substitute synthetic signatures or local PostgreSQL for those hosted checks.
+
+Final local commands and results: `node --experimental-strip-types scripts/test-cart-summary.mjs` on Chromium (fixture API, production build) exited 0, including all new recovery tests and seven viewport widths. `node --experimental-strip-types --test src/admin/*.test.mjs src/lib/*.test.mjs`: 55 passed; catalogue Playwright: 3 passed; backend `npm test` with disposable PostgreSQL: 232 passed, none skipped. Both TypeScript checks, frontend production build, EN/FI coverage, preorder cutoff, kitchen/order workflows, feedback and notification browser tests passed. The local website-notice test still times out on the same admin navigation obstruction recorded against main. The actual backend signed-webhook route was tested with local Stripe SDK signatures, stubs and a disposable database: valid event paid once, redelivery duplicate, bad signature and tampered body rejected. No hosted payment or production order was executed.
+
 ## Follow-up audit fixes · 17 December 2026
 
 The owner authorized changes only on PR #77 and chose manual review for uncertain saves. No database migration or production write. This section supersedes the original implementation notes and test counts below.

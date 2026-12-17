@@ -21,7 +21,7 @@ import { hydrateMenu } from "./menuStore";
 import { cartKey, selectionOf } from "./cart-identity";
 import { quotedLine } from "./cart-lines";
 import {
-  clearLegacy, clearPending, clearReview, groupLines, legacyRows, pendingActions,
+  claimPending, clearLegacy, clearPending, clearReview, groupLines, legacyRows, pendingActions,
   queueAction, readReview, recordReview, saveLegacy, verifiedRows, verifyAdded, type Review,
 } from "./cart-recovery";
 import { hydrateTranslations } from "./i18n";
@@ -193,6 +193,7 @@ export function ShopProvider({ children }: { children: React.ReactNode }) {
   const [quoted, setQuoted] = useState<(NonNullable<ShopCtx["serverPricing"]> & { cartSig: string }) | null>(null);
   const [cartIssuesDismissed, setCartIssuesDismissed] = useState(false);
   const sessionGeneration = useRef(0);
+  const sessionOwner = useRef<string | null>(null);
   const cartMutGen = useRef(0);
   const writing = useRef<Promise<CartLine[]> | null>(null);
   const [cartBusy, setCartBusy] = useState(false);
@@ -229,6 +230,7 @@ export function ShopProvider({ children }: { children: React.ReactNode }) {
     ++cartMutGen.current;
     ++priceGen.current;
     bindCustomer(null);
+    sessionOwner.current = null;
     writing.current = null;
     hydrating.current = false;
     blocked.current = false;
@@ -248,8 +250,9 @@ export function ShopProvider({ children }: { children: React.ReactNode }) {
     setLoginGate(false);
     setToasts([]);
     setAuthChecked(true);
-    clearPending();
-    clearReview();
+    // Anonymous intentions and owner-bound write-ahead records are not
+    // session UI state. Only the matching authenticated owner may read or
+    // acknowledge their record; a session-change signal must not delete it.
     resetForms(n => n + 1);
   }, []);
 
@@ -294,7 +297,7 @@ export function ShopProvider({ children }: { children: React.ReactNode }) {
     return task;
   }, []);
 
-  const savePicks = useCallback((owner: string, initial: CartLine[], picks: Picked[], guest = false) => {
+  const savePicks = useCallback((owner: string, initial: CartLine[], picks: Picked[], pendingIds: string[] = []) => {
     const session = sessionGeneration.current;
     return writeCart(initial, async before => {
       const lines = groupLines(await Promise.all(picks.map(pick => prepareLine(pick, before))));
@@ -303,15 +306,19 @@ export function ShopProvider({ children }: { children: React.ReactNode }) {
         const prior = before.find(row => row.key === line.key)?.qty ?? 0;
         if (prior + line.qty > 99) throw new Error("cart.limit");
       }
-      const journal = { owner, lines, attempted: 0 };
-      recordReview(journal);
-      if (guest) clearPending();
-      setCart(current => lines.reduce((rows, line) => rows.some(row => row.key === line.key)
-        ? rows.map(row => row.key === line.key ? { ...row, qty: row.qty + line.qty } : row)
-        : [...rows, line], current));
-      setPulse(n => n + 1);
+      const journal: Review = { owner, lines, attempted: 0, pendingIds };
+      let recorded = false;
       let saved = before;
       try {
+        recordReview(journal);
+        recorded = true;
+        // The journal names the exact transferred actions, so even a crash
+        // between these writes cannot replay them after manual acknowledgment.
+        clearPending(owner, pendingIds);
+        setCart(current => lines.reduce((rows, line) => rows.some(row => row.key === line.key)
+          ? rows.map(row => row.key === line.key ? { ...row, qty: row.qty + line.qty } : row)
+          : [...rows, line], current));
+        setPulse(n => n + 1);
         for (const line of lines) {
           if (session !== sessionGeneration.current) return before;
           // Write ahead so a reload or lost response cannot replay this line.
@@ -320,8 +327,9 @@ export function ShopProvider({ children }: { children: React.ReactNode }) {
           saved = verifiedRows(await api.apiAddCartLine(line));
           verifyAdded(before, lines.slice(0, journal.attempted), saved);
         }
+        if (session === sessionGeneration.current) clearReview(owner);
       } catch (error) {
-        if (session === sessionGeneration.current) {
+        if (recorded && session === sessionGeneration.current) {
           blocked.current = true;
           reviewPending.current = true;
           setReview(journal);
@@ -329,7 +337,6 @@ export function ShopProvider({ children }: { children: React.ReactNode }) {
         throw error;
       }
       if (session === sessionGeneration.current) {
-        clearReview();
         setReceipt({ owner, items: lines.map(({ key, qty }) => ({ key, qty })) });
       }
       return saved;
@@ -344,6 +351,12 @@ export function ShopProvider({ children }: { children: React.ReactNode }) {
     setCartBusy(true);
     try {
       await loadCustomer();
+    } catch {
+      if (generation === sessionGeneration.current) {
+        blocked.current = true;
+        setCartOffline(true);
+        setCartError(true);
+      }
     } finally {
       if (generation === sessionGeneration.current) {
         hydrating.current = false;
@@ -352,13 +365,15 @@ export function ShopProvider({ children }: { children: React.ReactNode }) {
     }
     async function loadCustomer() {
       bindCustomer(u.id);
+      sessionOwner.current = u.id;
+      claimPending(u.id);
       const [favoriteIds, cartLines] = await Promise.all([
         api.apiListFavorites().catch(() => [] as string[]),
         api.apiListCart().then(verifiedRows).catch(() => null),
       ]);
       if (generation !== sessionGeneration.current) return;
       let favs = favoriteIds;
-      const pending = pendingActions();
+      const pending = claimPending(u.id);
       const legacyFavs = readLS<string[]>(GUEST_FAVORITES_KEY, []);
       const toAdd = [...new Set([...legacyFavs, ...pending.flatMap(a => a.kind === "favorite" ? [a.itemId] : [])])];
       if (toAdd.length) {
@@ -427,9 +442,13 @@ export function ShopProvider({ children }: { children: React.ReactNode }) {
           else await importLegacy();
         }
         if (generation !== sessionGeneration.current || blocked.current) return;
-        const picks = pending.flatMap(a => a.kind === "cart" ? [a.line, ...(a.extras ?? [])] : []);
-        if (picks.length) await savePicks(u.id, saved, picks, true);
-        else clearPending();
+        // Include picks queued while the authenticated account was loading
+        // (e.g. while waiting for a slow favorites or legacy-cart response).
+        const latePicks = pendingActions(u.id).filter(a => a.kind === "cart");
+        const picks = latePicks.flatMap(a => a.kind === "cart" ? [a.line, ...(a.extras ?? [])] : []);
+        const ids = [...pending.filter(a => a.kind === "favorite"), ...latePicks].map(a => a.id);
+        if (picks.length) await savePicks(u.id, saved, picks, ids);
+        else clearPending(u.id, ids);
       } catch {
         if (generation === sessionGeneration.current) {
           blocked.current = true;
@@ -531,6 +550,7 @@ export function ShopProvider({ children }: { children: React.ReactNode }) {
         await hydrateUser(sessionUser);
       } else {
         bindCustomer(null);
+        sessionOwner.current = null;
         setReceipt(null);
         setCartError(false);
         setUser(null);
@@ -637,8 +657,8 @@ export function ShopProvider({ children }: { children: React.ReactNode }) {
       return null;
     } catch (e) { return (e as Error).message; }
   };
-  /* Signing out wipes every trace of the owner: no cart, no favorites, no
-     cached private data survives into the next session on this device. */
+  /* Remove private session UI immediately. Uncertain writes are retained in
+     this tab only, hidden until the same owner authenticates and reviews. */
   const logout = async () => {
     resetCustomer();
     notifyCustomerChange();
@@ -659,7 +679,7 @@ export function ShopProvider({ children }: { children: React.ReactNode }) {
   const toggleFavorite: ShopCtx["toggleFavorite"] = async (itemId) => {
     /* Guests never mutate favorites: stash the intent behind the login gate. */
     if (!user) {
-      if (!queueAction({ kind: "favorite", itemId })) setCartError(true);
+      if (!queueAction({ kind: "favorite", itemId }, sessionOwner.current ?? undefined)) setCartError(true);
       setLoginGate(true);
       return;
     }
@@ -713,17 +733,25 @@ export function ShopProvider({ children }: { children: React.ReactNode }) {
   }, [user, hydrateUser]);
   const acceptSaved = () => {
     if (!review || cartOffline || !user || review.owner !== user.id) return;
-    if (review.legacy) clearLegacy();
-    clearReview();
+    try {
+      // A reload between recording the journal and consuming guest actions
+      // must not make those same additions eligible for automatic replay.
+      clearPending(user.id, review.pendingIds ?? []);
+      if (review.legacy) clearLegacy();
+      clearReview(user.id);
+    } catch {
+      setCartError(true);
+      return;
+    }
     reviewPending.current = false;
     blocked.current = false;
     setReview(null);
     setCartError(false);
-    if (pendingActions().length) void hydrateUser(user);
+    if (pendingActions(user.id).length) void hydrateUser(user);
   };
   const addLine: ShopCtx["addLine"] = (line, ...extras) => {
     if (!user) {
-      if (!queueAction({ kind: "cart", line, extras })) { setCartError(true); return; }
+      if (!queueAction({ kind: "cart", line, extras }, sessionOwner.current ?? undefined)) { setCartError(true); return; }
       setLoginGate(true);
       return;
     }
