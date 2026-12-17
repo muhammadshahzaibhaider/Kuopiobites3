@@ -22,7 +22,7 @@ import FavoriteButton from "./FavoriteButton";
  * Fantasia/Pannu: SELECT TOPPING tier logic (extras beyond the tier min).
  */
 export default function PizzaSheet({ item, onClose }: { item: MenuItem | null; onClose: () => void }) {
-  const { settings, addLine, toast } = useShop();
+  const { settings, addLine } = useShop();
   const { t, lang } = useLang();
   const [variant, setVariant] = useState(0); // default Med.
   const [qty, setQty] = useState(1);
@@ -108,7 +108,6 @@ export default function PizzaSheet({ item, onClose }: { item: MenuItem | null; o
         builder: isBuilder,
       },
     });
-    toast(`${trName(lang, item)} ${t("menu.added")}`);
     onClose();
   };
 

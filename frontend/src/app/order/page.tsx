@@ -1,4 +1,5 @@
 "use client";
+import CartLineDetails from "@/components/CartLineDetails";
 import { motion } from "framer-motion";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -8,7 +9,7 @@ import AuthForm from "@/components/AuthForm";
 import { LineThumb, QtyStepper } from "@/components/ui";
 import { cx, eur, fmtDate, vatPct } from "@/lib/format";
 import { lineErrorKey } from "@/lib/cart-errors";
-import { cartOptionLabel, computeDiscount, etaLabel, isItemOff, validatePreorder } from "@/lib/v3";
+import { computeDiscount, etaLabel, isItemOff, validatePreorder } from "@/lib/v3";
 import { deliveryCoverageKm, orderingInfo } from "@/lib/hours";
 import { useLang } from "@/lib/i18n";
 import { RESTAURANT } from "@/lib/menu";
@@ -127,7 +128,7 @@ export default function OrderPage() {
     if (preErr) reasons.push(t(preErr));
     return reasons;
   }, [hoursReady, user, phoneOk, type, address, postalOk, minOk, settings.minOrder, deliveryTotal, tooFar, deliveryOn, closed, open.open, scheduled, unavailable, invalidCount, preErr, t]);
-  const canPay = hoursReady && payBlockers.length === 0 && !paying && cart.length > 0;
+  const canPay = !shop.cartBusy && hoursReady && payBlockers.length === 0 && !paying && cart.length > 0;
 
   const pay = async () => {
     if (!canPay) {
@@ -335,9 +336,9 @@ export default function OrderPage() {
             {cart.map((l) => (
               <li key={l.key} className="flex items-start justify-between gap-3 text-sm">
                 <div className="min-w-0">
-                  <p className="font-black text-cherry">{l.name}</p>
-                  <p className="text-xs text-cherry/60">{l.variantLabel}{l.options.length ? ` · ${l.options.map((option) => cartOptionLabel(shop.adminItems.find((item) => item.id === l.itemId), settings, lang, option)).join(" · ")}` : ""}</p>
-                  <div className="mt-1.5 flex items-center gap-3">
+                  <p className="font-black text-cherry [overflow-wrap:anywhere]">{l.name}</p>
+                  <CartLineDetails line={l} />
+                  <div className="mt-1.5 flex flex-wrap items-center gap-3">
                     <QtyStepper small qty={l.qty} onChange={(q) => setQty(l.key, q)} />
                     <button onClick={() => removeLine(l.key)} className="text-xs font-bold text-cherry/50 underline hover:text-cherry-bright">{t("cart.remove")}</button>
                   </div>

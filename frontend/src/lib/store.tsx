@@ -18,7 +18,8 @@ import * as api from "./api";
 import { DEFAULT_SETTINGS } from "./hours";
 import { uid } from "./format";
 import { hydrateMenu } from "./menuStore";
-import { sanitizeCartLines } from "./cart-lines";
+import { cartKey, selectionOf } from "./cart-identity";
+import { quotedLine, sanitizeCartLine, sanitizeCartLines } from "./cart-lines";
 import { hydrateTranslations } from "./i18n";
 import { CATEGORIES as BASE_CATS, MENU as BASE_ITEMS } from "./menu";
 import { trDesc, trName } from "./v3";
@@ -26,6 +27,8 @@ import type {
   CartLine, Category, Lang, MenuItem, Order, OrderStatus, Overrides, Reservation, Settings, User,
 } from "./types";
 
+type Picked = Omit<CartLine, "key">;
+type Receipt = { owner: string; items: { key: string; qty: number }[] };
 export interface Toast { id: string; msg: string; kind: "ok" | "err" }
 
 interface ShopCtx {
@@ -69,7 +72,11 @@ interface ShopCtx {
   staffRole: string | null;
 
   cart: CartLine[];
-  addLine: (l: Omit<CartLine, "key">) => void;
+  addLine: (line: Picked, ...extras: Picked[]) => void;
+  cartBusy: boolean;
+  receipt: Receipt | null;
+  dismissReceipt: () => void;
+  cartError: boolean;
   setQty: (key: string, qty: number) => void;
   removeLine: (key: string) => void;
   clearCart: () => void;
@@ -139,13 +146,18 @@ const readLS = <T,>(k: string, f: T): T => {
   try { const r = localStorage.getItem(k); return r ? (JSON.parse(r) as T) : f; } catch { return f; }
 };
 
-/* A deterministic cart-line key: identical item+variant+options merge into one
-   server row no matter which device or session issued them. */
-const lineKeyOf = (l: Omit<CartLine, "key"> | CartLine): string =>
-  `${l.itemId}|${l.variantLabel}|${JSON.stringify(l.options ?? [])}`.slice(0, 100);
+// A matching legacy row must keep its stored key for edits and paid-cart cleanup.
+async function prepareLine(line: Picked, saved: CartLine[]): Promise<CartLine> {
+  const key = await cartKey(line);
+  const selection = selectionOf(line);
+  const exact = saved.find(row => row.key === key);
+  if (exact && selectionOf(exact) !== selection) throw new Error("cart.identityMismatch");
+  const legacy = saved.find(row => !row.key.startsWith("v2-") && selectionOf(row) === selection);
+  return { ...line, key: exact?.key ?? legacy?.key ?? key };
+}
 
 type PendingAction =
-  | { kind: "cart"; line: Omit<CartLine, "key"> }
+  | { kind: "cart"; line: Picked; extras?: Picked[] }
   | { kind: "favorite"; itemId: string };
 const stashPending = (action: PendingAction) => {
   try { sessionStorage.setItem(PENDING_ACTION_KEY, JSON.stringify(action)); } catch { /* quota: skip */ }
@@ -186,6 +198,11 @@ export function ShopProvider({ children }: { children: React.ReactNode }) {
   const [cartIssuesDismissed, setCartIssuesDismissed] = useState(false);
   const sessionGeneration = useRef(0);
   const cartMutGen = useRef(0);
+  const writing = useRef<Promise<CartLine[]> | null>(null);
+  const [cartBusy, setCartBusy] = useState(false);
+  const [receipt, setReceipt] = useState<Receipt | null>(null);
+  const [cartError, setCartError] = useState(false);
+  const dismissReceipt = useCallback(() => { setReceipt(null); setCartError(false); }, []);
   const priceGen = useRef(0);
   const quoteInputs = useRef({ type: "pickup" as "pickup" | "delivery", code: "", address: "", lang: "en" });
   const cartSig = quoteIdentity(cart, quoteInputs.current.type, quoteInputs.current.code, quoteInputs.current.address, quoteInputs.current.lang);
@@ -204,12 +221,68 @@ export function ShopProvider({ children }: { children: React.ReactNode }) {
     setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), 2800);
   }, []);
 
+  // Serialize writes, keeping only the current session's last acknowledged
+  // snapshot for rollback. A stale response must never replace a newer edit.
+  const writeCart = useCallback((initial: CartLine[], change: (before: CartLine[]) => Promise<CartLine[]>) => {
+    const session = sessionGeneration.current;
+    const gen = ++cartMutGen.current;
+    ++priceGen.current;
+    setCartBusy(true);
+    setCartError(false);
+    setReceipt(null);
+    const task = (writing.current ?? Promise.resolve(initial)).then(async before => {
+      if (session !== sessionGeneration.current) return [];
+      try {
+        return sanitizeCartLines(await change(before));
+      } catch {
+        if (session !== sessionGeneration.current) return [];
+        setCartError(true);
+        // The response may have been lost after persistence. Never retry an increment.
+        try { return sanitizeCartLines(await api.apiListCart()); } catch { return before; }
+      }
+    });
+    writing.current = task;
+    void task.then(next => {
+      if (writing.current !== task) return;
+      writing.current = null;
+      setCartBusy(false);
+      if (session === sessionGeneration.current && gen === cartMutGen.current) setCart(next);
+    });
+    return task;
+  }, []);
+
+  const savePicks = useCallback((owner: string, initial: CartLine[], picks: Picked[]) => {
+    const session = sessionGeneration.current;
+    return writeCart(initial, async before => {
+      const lines = await Promise.all(picks.map(pick => prepareLine(pick, before)));
+      if (session !== sessionGeneration.current) return before;
+      setCart(current => lines.reduce((rows, line) => rows.some(row => row.key === line.key)
+        ? rows.map(row => row.key === line.key ? { ...row, qty: Math.min(99, row.qty + line.qty) } : row)
+        : [...rows, line], current));
+      setPulse(n => n + 1);
+      let saved = before;
+      for (const line of lines) {
+        if (session !== sessionGeneration.current) return before;
+        const prior = saved.find(row => row.key === line.key)?.qty ?? 0;
+        if (prior + line.qty > 99) throw new Error("cart.limit");
+        saved = sanitizeCartLines(await api.apiAddCartLine(line));
+        const stored = saved.find(row => row.key === line.key);
+        if (!stored || selectionOf(stored) !== selectionOf(line) || stored.qty < prior + line.qty)
+          throw new Error("cart.unconfirmed");
+      }
+      if (session === sessionGeneration.current)
+        setReceipt({ owner, items: lines.map(({ key, qty }) => ({ key, qty })) });
+      return saved;
+    });
+  }, [writeCart]);
+
   /* Pull the owner's private data after sign-in: favorites + server cart,
      import any pre-login leftovers exactly once, then replay the action the
      guest started (e.g. an Add-to-Cart that was gated behind login). Failures
      here never break the session itself — each load degrades to empty. */
   const hydrateUser = useCallback(async (u: User) => {
     const generation = sessionGeneration.current;
+    const mutation = cartMutGen.current;
     const [favoriteIds, cartLines] = await Promise.all([
       api.apiListFavorites().catch(() => [] as string[]),
       api.apiListCart().catch(() => [] as CartLine[]),
@@ -219,7 +292,9 @@ export function ShopProvider({ children }: { children: React.ReactNode }) {
     /* Never trust persisted cart rows: drop structurally broken ones once. */
     let cartLinesOut = sanitizeCartLines(cartLines);
     const legacyFavs = readLS<string[]>(GUEST_FAVORITES_KEY, []);
-    const legacyCart = sanitizeCartLines(readLS<unknown>(LEGACY_CART_KEY, []));
+    // Resolve identity before deduplication. Old local rows can share a truncated key.
+    const raw = readLS<unknown>(LEGACY_CART_KEY, []);
+    const legacyCart = Array.isArray(raw) ? raw.map(sanitizeCartLine).filter((l): l is CartLine => !!l) : [];
     if (legacyFavs.length) {
       try {
         favs = (await api.apiMergeFavorites(legacyFavs)).favorites;
@@ -227,30 +302,30 @@ export function ShopProvider({ children }: { children: React.ReactNode }) {
     }
     if (legacyCart.length) {
       try {
-        cartLinesOut = sanitizeCartLines(await api.apiMergeCart(legacyCart.map((l) => ({ ...l, key: l.key || lineKeyOf(l) }))));
-      } catch { /* keep server list */ }
+        const imported = await Promise.all(legacyCart.map(l => prepareLine(l, cartLinesOut)));
+        if (generation !== sessionGeneration.current) return;
+        // The legacy merge increments rows. Never auto-retry an ambiguous response.
+        localStorage.removeItem(LEGACY_CART_KEY);
+        cartLinesOut = sanitizeCartLines(await api.apiMergeCart(imported));
+        if (imported.some(line => !cartLinesOut.some(saved => selectionOf(saved) === selectionOf(line))))
+          setCartError(true);
+      } catch { if (generation === sessionGeneration.current) setCartError(true); }
     }
     try {
       localStorage.removeItem(GUEST_FAVORITES_KEY);
-      localStorage.removeItem(LEGACY_CART_KEY);
     } catch { /* noop */ }
     if (generation !== sessionGeneration.current) return;
     setUser({ ...u, favorites: favs });
     setFavorites(favs);
-    setCart(cartLinesOut);
+    if (mutation === cartMutGen.current && !writing.current) setCart(cartLinesOut);
 
     const pending = readPending();
     if (pending) {
       clearPending();
       if (pending.kind === "cart") {
-        try {
-          const line: CartLine = { ...pending.line, key: lineKeyOf(pending.line) };
-          cartLinesOut = sanitizeCartLines(await api.apiAddCartLine(line));
-          if (generation !== sessionGeneration.current) return;
-          setCart(cartLinesOut);
-          setPulse((p) => p + 1);
-          setTimeout(() => toast("Added to cart ✔"), 0);
-        } catch { setTimeout(() => toast("Item could not be added — pick it again from the menu", "err"), 0); }
+        const picks = [pending.line, ...(Array.isArray(pending.extras) ? pending.extras : [])].map(sanitizeCartLine);
+        if (picks.every((pick): pick is CartLine => !!pick)) await savePicks(u.id, cartLinesOut, picks);
+        else setCartError(true);
       } else if (pending.kind === "favorite" && !favs.includes(pending.itemId)) {
         try {
           const updated = await api.apiAddFavorite(pending.itemId);
@@ -261,7 +336,7 @@ export function ShopProvider({ children }: { children: React.ReactNode }) {
         } catch { /* keep as-is */ }
       }
     }
-  }, [toast]);
+  }, [toast, savePicks]);
 
   // Only the current generation of either privileged feed may end this session.
   function denied(error: unknown) {
@@ -352,6 +427,8 @@ export function ShopProvider({ children }: { children: React.ReactNode }) {
       if (sessionUser) {
         await hydrateUser(sessionUser);
       } else {
+        setReceipt(null);
+        setCartError(false);
         setUser(null);
         setFavorites([]);
         setCart([]);
@@ -436,6 +513,12 @@ export function ShopProvider({ children }: { children: React.ReactNode }) {
   const logout = async () => {
     ++sessionGeneration.current;
     ++cartMutGen.current;
+    ++priceGen.current;
+    setQuoted(null);
+    writing.current = null;
+    setCartBusy(false);
+    setReceipt(null);
+    setCartError(false);
     try { await api.apiLogout(); } catch { /* backend down: still clear locally */ }
     try {
       localStorage.removeItem(GUEST_FAVORITES_KEY);
@@ -512,38 +595,27 @@ export function ShopProvider({ children }: { children: React.ReactNode }) {
     if (!cartOwner) return;
     const generation = cartMutGen.current;
     const session = sessionGeneration.current;
-    void api.apiListCart().then((lines) => {
-      if (generation === cartMutGen.current && session === sessionGeneration.current) setCart(sanitizeCartLines(lines));
+    void Promise.resolve(writing.current).then(() => {
+      if (generation !== cartMutGen.current || session !== sessionGeneration.current) return;
+      return api.apiListCart();
+    }).then((lines) => {
+      if (lines && generation === cartMutGen.current && session === sessionGeneration.current) setCart(sanitizeCartLines(lines));
     }).catch(() => {});
   }, [cartOwner]);
-  const addLine: ShopCtx["addLine"] = (l) => {
-    /* Guests get the login prompt; the line is replayed after they sign in. */
+  const addLine: ShopCtx["addLine"] = (line, ...extras) => {
     if (!user) {
-      stashPending({ kind: "cart", line: l });
+      stashPending({ kind: "cart", line, extras });
       setLoginGate(true);
       return;
     }
-    const line: CartLine = { ...l, key: lineKeyOf(l) };
-    setCart((p) => {
-      const same = p.find((x) => x.key === line.key);
-      if (same) return p.map((x) => (x.key === line.key ? { ...x, qty: Math.min(x.qty + line.qty, 99) } : x));
-      return [...p, line];
-    });
-    setPulse((p) => p + 1);
-    const gen = ++cartMutGen.current;
-    api.apiAddCartLine(line).then((next) => { if (gen === cartMutGen.current) setCart(sanitizeCartLines(next)); }).catch((e) => {
-      if (gen !== cartMutGen.current) return;
-      toast((e as Error).message || "Cart could not be updated", "err");
-      syncCart();
-    });
+    void savePicks(user.id, cart, [line, ...extras]);
   };
   const setQty = (key: string, qty: number) => {
     if (!user) return;
     if (qty <= 0) { removeLine(key); return; }
     const nextQty = Math.min(99, qty);
     setCart((p) => p.map((x) => (x.key === key ? { ...x, qty: nextQty } : x)));
-    const gen = ++cartMutGen.current;
-    api.apiSetCartQty(key, nextQty).then((next) => { if (gen === cartMutGen.current) setCart(sanitizeCartLines(next)); }).catch(() => { if (gen === cartMutGen.current) syncCart(); });
+    void writeCart(cart, () => api.apiSetCartQty(key, nextQty));
   };
   /* Keep the "some items changed" banner relevant: a new set of broken rows
      always re-opens it, and it closes itself when the cart is clean again. */
@@ -554,14 +626,12 @@ export function ShopProvider({ children }: { children: React.ReactNode }) {
   const removeLine = (key: string) => {
     if (!user) return;
     setCart((p) => p.filter((x) => x.key !== key));
-    const gen = ++cartMutGen.current;
-    api.apiRemoveCartLine(key).then((next) => { if (gen === cartMutGen.current) setCart(sanitizeCartLines(next)); }).catch(() => { if (gen === cartMutGen.current) syncCart(); });
+    void writeCart(cart, () => api.apiRemoveCartLine(key));
   };
   const clearCart = () => {
     setCart([]);
     if (!user) return;
-    const gen = ++cartMutGen.current;
-    api.apiClearCart().then((next) => { if (gen === cartMutGen.current) setCart(sanitizeCartLines(next)); }).catch(() => { if (gen === cartMutGen.current) syncCart(); });
+    void writeCart(cart, () => api.apiClearCart());
   };
   const cartCount = cart.reduce((a, l) => a + l.qty, 0);
   const cartSubtotal = cart.reduce((a, l) => a + l.qty * l.unitPrice, 0);
@@ -581,22 +651,22 @@ export function ShopProvider({ children }: { children: React.ReactNode }) {
       const p = await api.apiPriceCart(snapshot, type, lang, code, address);
       if (gen !== priceGen.current) return;
       const lineErrors: Record<string, string> = {};
-      p.lines.forEach((entry, index) => {
-        if (!entry.error) return;
-        const key = snapshot[index]?.key ?? entry.key;
-        if (key) lineErrors[key] = entry.error;
-      });
+      for (const line of snapshot) {
+        const entry = quotedLine(line, p.lines);
+        if (!entry || entry.error || entry.unitPrice === null)
+          lineErrors[line.key] = entry?.error || "validation.invalidLine";
+      }
       setQuoted({
         total: p.total, subtotal: p.subtotal, deliveryFee: p.deliveryFee, vat: p.vat,
         deliveryDistanceKm: p.deliveryDistanceKm, weightKg: p.weightKg, discount: p.discount,
-        lineDiscounts: p.lineDiscounts ?? {}, invalidCount: p.invalidCount, lineErrors,
+        lineDiscounts: p.lineDiscounts ?? {}, invalidCount: Math.max(p.invalidCount, Object.keys(lineErrors).length), lineErrors,
         cartSig: sig, requestKey: sig,
       });
       setCart((prev) => {
         if (gen !== priceGen.current) return prev;
         let changed = false;
         const next = prev.map((line) => {
-          const priced = p.lines.find((entry) => entry.key === line.key || (entry.itemId === line.itemId && entry.variantLabel === line.variantLabel));
+          const priced = quotedLine(line, p.lines);
           if (priced && priced.unitPrice !== null && priced.unitPrice !== line.unitPrice) {
             changed = true;
             return { ...line, unitPrice: priced.unitPrice };
@@ -888,6 +958,8 @@ export function ShopProvider({ children }: { children: React.ReactNode }) {
     patchItem, saveMenuItem, archiveMenuItem, moveItem, moveItemTo, addItem, removeAdded, addCat, updateCat, deleteCat, setItemText,
     effectiveMenu, categories,
     user, authChecked, users, register, login, logout, updateUser, changePassword, favorites, isFavorite, toggleFavorite, adminLogin, adminLogout, staffRole,
+    cartBusy, cartError, dismissReceipt,
+    receipt: receipt && receipt.owner === user?.id && !cartBusy ? receipt : null,
     cart, addLine, setQty, removeLine, clearCart, syncCart, loginGate,
     openLoginGate: () => setLoginGate(true),
     closeLoginGate: () => setLoginGate(false),

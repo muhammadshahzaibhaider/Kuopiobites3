@@ -12,7 +12,7 @@ import { useModalA11y } from "./useModalA11y";
 import FavoriteButton from "./FavoriteButton";
 
 export default function ItemModal({ item, onClose }: { item: MenuItem | null; onClose: () => void }) {
-  const { addLine, toast, settings } = useShop();
+  const { addLine, settings } = useShop();
   const { t, lang } = useLang();
   const [variant, setVariant] = useState(0);
   const [qty, setQty] = useState(1);
@@ -134,7 +134,6 @@ export default function ItemModal({ item, onClose }: { item: MenuItem | null; on
       note: note.trim() || undefined,
       img: settings.itemImages[item.id]?.src,
     });
-    toast(`${itemName} ${t("menu.added")}`);
     onClose();
   };
 

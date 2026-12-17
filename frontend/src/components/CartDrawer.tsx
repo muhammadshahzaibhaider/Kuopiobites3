@@ -1,4 +1,5 @@
 "use client";
+import CartLineDetails from "@/components/CartLineDetails";
 import { AnimatePresence, motion } from "framer-motion";
 import { useEffect } from "react";
 import Link from "next/link";
@@ -80,7 +81,7 @@ export default function CartDrawer() {
               </button>
             </div>
 
-            <div className="flex-1 overflow-y-auto p-5">
+            <div className="min-h-0 flex-1 overflow-y-auto p-5">
               {cart.length === 0 ? (
                 <div className="mt-16 text-center">
                   <div className="mx-auto grid h-20 w-20 place-items-center rounded-full bg-cream-deep text-4xl"></div>
@@ -125,15 +126,12 @@ export default function CartDrawer() {
                       >
                         <div className="flex items-start justify-between gap-3">
                           <div className="flex min-w-0 items-start gap-3">
-                            <LineThumb itemId={l.itemId} name={l.name} size={56} />
+                            <div className="w-14 shrink-0">
+                              <LineThumb itemId={l.itemId} name={l.name} size={56} />
+                            </div>
                             <div className="min-w-0">
-                            <p className="font-display font-black text-cherry">{l.name}</p>
-                            <p className="text-xs font-bold text-cherry/60">{l.variantLabel}</p>
-                            {l.preorder && (
-                              <p className="mt-1 inline-flex rounded-full bg-gold/20 px-2 py-0.5 text-[11px] font-black text-gold-deep">
-                                {t("pre.chip")} · {fmtDate(l.preorder.date)} {t("pre.at")} {l.preorder.time}
-                              </p>
-                            )}
+                            <p className="font-display font-black text-cherry [overflow-wrap:anywhere]">{l.name}</p>
+                            <CartLineDetails line={l} />
                             {isItemOff(settings, l.itemId) && (
                               <p className="mt-1 rounded-lg bg-brick/10 px-2 py-1 text-[11px] font-black text-brick">
                                 {t("avail.unavailable")} — {t("cart.unavailNote")}
@@ -151,19 +149,12 @@ export default function CartDrawer() {
                                 </button>
                               </div>
                             )}
-                            {l.options.length > 0 && (
-                              <ul className="mt-1 space-y-0.5 text-xs text-cherry/70">
-                                {l.options.map((o, i) => (
-                                  <li key={i}>· {cartOptionLabel(adminItems.find((item) => item.id === l.itemId), settings, lang, o)}</li>
-                                ))}
-                              </ul>
-                            )}
                             </div>
                           </div>
                           <button
                             onClick={() => removeLine(l.key)}
-                            aria-label={`Remove ${l.name}`}
-                            className="text-cherry/50 transition hover:text-cherry-bright"
+                            aria-label={`${t("cart.remove")} ${l.name}`}
+                            className="-m-2 grid size-10 shrink-0 place-items-center text-cherry/50 transition hover:text-cherry-bright"
                           >
                             ✕
                           </button>
@@ -190,7 +181,7 @@ export default function CartDrawer() {
             </div>
 
             {cart.length > 0 && (
-              <div className="border-t-2 border-gold/40 p-5">
+              <div className="max-h-[55dvh] shrink-0 overflow-y-auto border-t-2 border-gold/40 p-5">
                 <div className="flex justify-between text-sm text-cherry/80">
                   <span>{t("cart.subtotal")}</span>
                   <span className="font-black text-cherry">{eur(subtotalShown)}</span>
