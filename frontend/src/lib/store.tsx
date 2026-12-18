@@ -168,7 +168,6 @@ const feedError = (status: number) => new ApiErrorWithStatus("Kitchen feed unava
 const NO_TICKETS: Order[] = [];
 
 export function ShopProvider({ children }: { children: React.ReactNode }) {
-  const closure = useStoreClosure();
   const pathname = usePathname() || "";
   const onAdmin = pathname.startsWith("/admin");
   const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
@@ -179,6 +178,8 @@ export function ShopProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [authChecked, setAuthChecked] = useState(false);
   const [staffRole, setStaffRole] = useState<string | null>(null);
+  // Only public pages and the owner's dashboard display temporary closure.
+  const closure = useStoreClosure(!onAdmin || staffRole === "owner");
   const [cart, setCart] = useState<CartLine[]>([]);
 
   const [orders, setOrders] = useState<Order[]>([]);
