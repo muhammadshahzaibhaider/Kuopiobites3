@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from "react";
 import { orderLineDetails } from "@/lib/cart-lines";
 import { eur } from "@/lib/format";
 import { StoreClosureControl } from "./store-closure";
+import { isLiveQueueOrder } from "./kitchen-feed";
 import { ticketLines } from "./ticket";
 import { RESTAURANT } from "@/lib/menu";
 import { todayStrHelsinki } from "@/lib/hours";
@@ -165,7 +166,7 @@ export function OrdersView({ mode }: { mode: "queue" | "history" | "refunds" }) 
   const base = useMemo(() => {
     let list = [...orders].sort((a, b) => b.createdAt - a.createdAt);
     if (mode === "refunds") list = list.filter((o) => o.refunded);
-    if (mode === "queue") list = list.filter((o) => orderStatus(o) !== "completed" && !o.refunded);
+    if (mode === "queue") list = list.filter((o) => isLiveQueueOrder(orderStatus(o), o.refunded));
     return list;
   }, [orders, mode, orderStatus]);
 

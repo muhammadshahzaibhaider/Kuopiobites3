@@ -77,7 +77,7 @@ try {
       orderReads++;
       if (failOnce) { failOnce = false; return fail(503, "orders.transient"); }
       if (ordersUnavailable) return fail(503, "orders.fixtureFailure");
-      return staff ? send(queue.map((row) => ({ ...row, status }))) : fail(403, "auth.forbidden");
+      return staff ? send(queue.map((row) => row.id === ticket.id ? { ...row, status } : row)) : fail(403, "auth.forbidden");
     }
     if (path === "/api/reservations") {
       reservationReads++;
@@ -213,6 +213,35 @@ try {
   }
   await page.getByText("KB-browser", { exact: true }).first().waitFor({ state: "hidden" });
   console.log("PASS: accepted ticket progresses from preparing to ready and completed");
+  // The staff endpoint also returns recent history, including paid cancellations.
+  queue = [
+    ticket,
+    { ...ticket, id: "KB-cancelled", type: "delivery", createdAt: Date.now() - 4 * 86400000, status: "cancelled" },
+    { ...ticket, id: "KB-active-delivery", type: "delivery", status: "ready" },
+    { ...ticket, id: "KB-refunded", status: "cancelled", refunded: true, paymentStatus: "refunded" },
+    { ...ticket, id: "KB-completed", status: "completed" },
+  ];
+  status = "preparing";
+  await page.getByRole("button", { name: "Pending orders", exact: true }).click();
+  const row = (id) => page.getByRole("row").filter({ has: page.getByText(id, { exact: true }) });
+  await row("KB-active-delivery").waitFor({ timeout: 8000 });
+  await row("KB-browser").waitFor();
+  assert.equal(await row("KB-cancelled").count(), 0, "an old paid cancelled delivery must not enter the live queue");
+  assert.equal(await row("KB-completed").count(), 0);
+  assert.equal(await row("KB-refunded").count(), 0);
+  status = "cancelled";
+  await row("KB-browser").waitFor({ state: "detached", timeout: 8000 });
+  await row("KB-active-delivery").waitFor();
+  await page.getByRole("navigation", { name: "Admin sections" }).hover();
+  await page.getByRole("button", { name: "History", exact: true }).click();
+  await row("KB-cancelled").waitFor();
+  await row("KB-browser").waitFor();
+  await row("KB-completed").waitFor();
+  await row("KB-refunded").waitFor();
+  assert.match(await row("KB-browser").innerText(), /cancelled/);
+  console.log("PASS: cancelled orders stay out of the live queue, including after polling, but remain in history");
+  queue = [ticket];
+  status = "completed";
   await page.getByRole("navigation", {name:"Admin sections"}).hover();
   const search = page.getByRole("textbox", { name:"Search sections" });
   await search.fill("refund");

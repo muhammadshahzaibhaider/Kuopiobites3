@@ -1,3 +1,10 @@
+import type { OrderStatus } from "../lib/types";
+
+/** The staff feed includes history; only non-terminal, non-refunded orders belong in the live queue. */
+export function isLiveQueueOrder(status: OrderStatus, refunded?: boolean) {
+  return status !== "completed" && status !== "cancelled" && !refunded;
+}
+
 export function kitchenFeedIsStale(lastSuccess: number | null, failed: boolean, now: number) {
   return failed || (lastSuccess !== null && now - lastSuccess >= 15_000);
 }
