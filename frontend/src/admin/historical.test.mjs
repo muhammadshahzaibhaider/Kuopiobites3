@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { kitchenFeedIsStale, kitchenRead } from "./kitchen-feed.ts";
+import { isLiveQueueOrder, kitchenFeedIsStale, kitchenRead } from "./kitchen-feed.ts";
 import { ticketLines } from "./ticket.ts";
 
 test("overlapping slow polls share work and a failed reservation cannot discard an order", async () => {
@@ -68,3 +68,15 @@ for (const [state, label] of [["pending", "Maksua ei ole vahvistettu"], ["paid",
     if (state === "pending") assert.doesNotMatch(text, /Maksettu|Kuitti/);
   });
 }
+
+test("live queue excludes cancelled, completed and refunded orders but retains every active status", () => {
+  for (const status of ["placed", "accepted", "preparing", "ready"]) {
+    assert.equal(isLiveQueueOrder(status), true, status);
+    assert.equal(isLiveQueueOrder(status, true), false, status);
+  }
+  for (const status of ["completed", "cancelled"]) {
+    assert.equal(isLiveQueueOrder(status), false, status);
+    assert.equal(isLiveQueueOrder(status, false), false, status);
+    assert.equal(isLiveQueueOrder(status, true), false, status);
+  }
+});
