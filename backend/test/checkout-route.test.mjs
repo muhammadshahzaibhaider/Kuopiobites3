@@ -17,11 +17,15 @@ replace('../src/auth.ts',{
  requireCustomer:(req,res,next)=>{req.customer=body.customer;next()},ensureCsrfCookie:()=>{},staffById:async()=>({id:"fixture-staff",role:"manager",active:true}),
 });
 replace('../src/security.ts',{csrfMatches:()=>true});
-replace('../src/logic.ts',{loadSettings:async()=>({offers:[{id:'public',active:true},{id:'coded',active:true,code:'SECRET'},{id:'draft',active:false}]})});
+let deliverySettings;
+replace('../src/supabase-menu.ts', {
+  listCategories: async () => [],
+  listItems: async () => [{ id:"pizza", cat:"fixture", name:"Test", prices:[{label:"Med",value:10}] }],
+});
+replace('../src/logic.ts',{loadSettings:async()=>deliverySettings ?? ({offers:[{id:'public',active:true},{id:'coded',active:true,code:'SECRET'},{id:'draft',active:false}]})});
 replace('../src/supabase-orders.ts',{getOrder:async(id)=>id===order?.id?{...order}:null});
-replace('../src/supabase-menu.ts',{listCategories:async()=>[]});
 replace('../src/supabase.ts',{db:{
- from:table=>{if(table==='categories') return { select:()=>({limit:async()=>({data:[],error:null})}) };assert.equal(table,'orders');const q={select:()=>q,eq:()=>q,maybeSingle:async()=>({data:{id:order.id,checkout_request_hash:hash},error:null})};return q;},
+ from:table=>{if(table==='categories') return { select:()=>({limit:async()=>({data:[],error:null})}) };assert.equal(table,'orders');const q={select:()=>q,eq:()=>q,maybeSingle:async()=>({data:deliverySettings ? null : {id:order.id,checkout_request_hash:hash},error:null})};return q;},
  rpc:async(name)=>{assert.equal(name,'process_stripe_checkout_event');if(payment==='paid') order.paymentStatus='paid';return {data:{received:true,paidSaved:payment==='paid'},error:null};}
 }});
 const stripeId=require.resolve('stripe');require('stripe');
@@ -178,4 +182,72 @@ test("a new quote cannot reopen an unpaid checkout at a different amount",async(
     body:JSON.stringify(body)});
   assert.equal(response.status,400);
   assert.equal((await response.json()).error,"payment.priceChanged");
+});
+
+test("delivery quote and new checkout share verified driving tiers, limits and discounts", async t => {
+  const { DEFAULT_SETTINGS } = require("../src/lib/hours.ts");
+  const { validateOrder } = require("../src/logic.ts");
+  const previous = process.env.DELIVERY_DISTANCE_API_KEY;
+  t.after(() => {
+    deliverySettings = undefined;
+    if (previous === undefined) delete process.env.DELIVERY_DISTANCE_API_KEY;
+    else process.env.DELIVERY_DISTANCE_API_KEY = previous;
+  });
+  deliverySettings = {
+    ...DEFAULT_SETTINGS, minOrder:0, offers:[], deliveryFee:0, radiusKm:6,
+    hours:Object.fromEntries(Array.from({length:7},(_,i)=>[i,{open:"00:00",close:"00:00"}])),
+    deliveryRules: [
+      {active:true,maxDistanceKm:6,fee:0}, {active:true,minDistanceKm:6.1,maxDistanceKm:8,fee:5},
+      {active:true,minDistanceKm:8.1,maxDistanceKm:10,fee:6}, {active:true,minDistanceKm:18.1,maxDistanceKm:20,fee:10},
+    ],
+  };
+  const http = globalThis.fetch;
+  let meters = 8800;
+  const google = t.mock.method(globalThis, "fetch", async url => {
+    if (url.hostname !== "maps.googleapis.com" || meters === null) throw new Error("route unavailable");
+    return Response.json({status:"OK",origin_addresses:["Restaurant"],destination_addresses:["Test street"],
+      rows:[{elements:[{status:"OK",distance:{value:meters}}]}]});
+  });
+  const input = {type:"delivery", address:"Testikatu 1, 70820 Kuopio",lines:body.lines};
+  const post = (path, data) => http(origin+path, {method:"POST",
+    headers:{"content-type":"application/json","x-quoted-total":"1"}, body:JSON.stringify(data)});
+  const blocked = async reason => {
+    const res = await post("/api/checkout/session", {...body,...input});
+    assert.equal(res.status,400);
+    assert.equal((await res.json()).error,reason);
+  };
+  const callsBefore = createCalls;
+  delete process.env.DELIVERY_DISTANCE_API_KEY;
+  await blocked("order.deliveryUnverified");
+  assert.equal(google.mock.callCount(),0);
+  process.env.DELIVERY_DISTANCE_API_KEY = "fixture";
+  for (const [m,fee] of [[6000,0],[6001,5],[8800,6],[20000,10]]) {
+    meters = m;
+    const {data:q} = await (await post("/api/cart/price",input)).json();
+    const checked = await validateOrder(deliverySettings, input);
+    for (const result of [q,checked]) {
+      assert.equal(result.deliveryDistanceKm,m/1000);
+      assert.equal(result.deliveryFee,fee);
+      assert.equal(result.total,10+fee);
+    }
+  }
+  meters = 20001;
+  await blocked("order.deliveryRadius");
+  meters = 8800;
+  await blocked("payment.priceChanged");
+  deliverySettings.offers = [{id:"free",type:"freeDelivery",scope:{deliveryOnly:true,maxDistanceKm:9},
+    titleEn:"Free",titleFi:"Maksuton",active:true,priority:1}];
+  assert.equal((await validateOrder(deliverySettings,input)).deliveryFee,0);
+  meters = 9001;
+  assert.equal((await validateOrder(deliverySettings,input)).deliveryFee,6);
+  meters = null;
+  await blocked("order.deliveryUnverified");
+  deliverySettings.radiusKm = 0;
+  deliverySettings.deliveryRules = [];
+  await blocked("order.deliveryUnverified");
+  const count = google.mock.callCount();
+  const pickup = await validateOrder(deliverySettings, body);
+  assert.equal(pickup.total,10);
+  assert.equal(google.mock.callCount(),count);
+  assert.equal(createCalls,callsBefore);
 });

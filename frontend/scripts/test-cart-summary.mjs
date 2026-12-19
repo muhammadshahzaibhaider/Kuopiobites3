@@ -35,7 +35,7 @@ try {
     if (!path.startsWith("/api/")) return route.continue();
     const send = data => route.fulfill({ json:{data} });
     switch (path) {
-      case "/api/settings": return send({...DEFAULT_SETTINGS,hours:Object.fromEntries(Array.from({length:7},(_,i)=>[i,{open:"00:00",close:"23:59"}])),preorder:{...DEFAULT_SETTINGS.preorder,enabled:true,slots:["12:00"]}});
+      case "/api/settings": return send({...DEFAULT_SETTINGS,radiusKm:20,hours:Object.fromEntries(Array.from({length:7},(_,i)=>[i,{open:"00:00",close:"23:59"}])),preorder:{...DEFAULT_SETTINGS.preorder,enabled:true,slots:["12:00"]}});
       case "/api/items": return send([item,brunch,puri]);
       case "/api/categories": return send([{id:item.cat,title:"Pizzas",en:"Pizzas"},{id:"specials",title:"Specials",en:"Specials"}]);
       case "/api/auth/session": return send({user:signedIn ? activeUser : null,role:null});
@@ -71,6 +71,12 @@ try {
         }
         const lines = req.postDataJSON().lines.map(line => line.pizza?.builder ? { ...line, unitPrice:14 } : line);
         const total = lines.reduce((s,l)=>s+l.unitPrice*l.qty,0);
+        if (req.postDataJSON().type === "delivery") {
+          const distance = mode === "outside" ? 20.001 : mode === "verified" ? 8.8 : undefined;
+          const fee = distance === 8.8 ? 6 : 0;
+          return send({lines, total:total + fee, subtotal:total, deliveryDistanceKm:distance,
+            deliveryFee:fee, vat:1, invalidCount:0});
+        }
         return send({lines,total,subtotal:total,deliveryFee:0,vat:1,invalidCount:0});
       }
       case "/api/cart/lines": {
@@ -350,6 +356,35 @@ try {
   await button("Check again").click();
   await page.locator('button[aria-disabled=false]').filter({hasText:"Pay securely"}).waitFor();
   assert.equal(checkouts,0);
+  await button(/🛵/).click();
+  const destination = page.getByPlaceholder(/Street, number/);
+  const fee = page.locator('dt:has-text("Delivery fee") + dd');
+  const verifyError = page.getByText(/We could not verify that address/);
+  await destination.fill("Example street 1, 70820 Kuopio");
+  await verifyError.waitFor();
+  assert.ok(await pay.isDisabled());
+  assert.equal(await fee.innerText(),"—");
+  assert.ok(!(await pay.innerText()).includes("€"));
+  mode="verified";
+  await button("Check again").click();
+  await page.getByText(/8\.8 km/).waitFor();
+  assert.ok(await pay.isEnabled());
+  assert.equal(await fee.innerText(),"€6.00");
+  assert.ok((await pay.innerText()).includes("€" + (rows[0].unitPrice*2+6).toFixed(2)));
+  mode="outside";
+  await destination.fill("Example street 2, 70820 Kuopio");
+  assert.ok(await pay.isDisabled());
+  await page.getByText(/20\.001 km/).waitFor();
+  assert.equal(await fee.innerText(),"—");
+  assert.ok(await pay.isDisabled());
+  mode="";
+  await destination.fill("Example street 3, 70820 Kuopio");
+  await verifyError.waitFor();
+  await button(/🥡/).click();
+  await page.locator('button[aria-disabled=false]').filter({hasText:"Pay securely"}).waitFor();
+  assert.equal(checkouts,0);
+  console.log("PASS unverified delivery blocks Pay, retry quotes €6, address edits and 20.001 km block, pickup recovers");
+
   const checkoutResponse=page.waitForResponse("**/api/checkout/session");
   const checkout=page.waitForRequest("**/api/checkout/session");
   await pay.evaluate(b=>{ b.click(); b.click(); });

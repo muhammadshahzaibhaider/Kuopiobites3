@@ -98,12 +98,16 @@ export default function OrderPage() {
     return () => window.clearTimeout(timer);
   }, [cart, type, code, address, lang, reward, retry, shop.cartBusy, shop.cartOffline, shop.review, priceCart, invalidatePricing]);
 
-  const kuopioPostcode = /\b70\s?\d{3}\b/.test(address);
+  const kuopioPostcode = address.match(/\b\d{5}\b/)?.[0]?.startsWith("70") ?? false;
   const postalOk = type !== "delivery" || kuopioPostcode;
   const deliveryTotal = serverPricing?.total ?? localTotal;
-  const minOk = type !== "delivery" || deliveryTotal >= settings.minOrder;
   const coverageKm = deliveryCoverageKm(settings);
-  const tooFar = type === "delivery" && serverPricing?.deliveryDistanceKm !== undefined && coverageKm > 0 && serverPricing.deliveryDistanceKm > coverageKm;
+  const distance = serverPricing?.deliveryDistanceKm;
+  const verified = typeof distance === "number" && Number.isFinite(distance) && distance >= 0;
+  const tooFar = type === "delivery" && verified && coverageKm > 0 && distance > coverageKm;
+  const deliveryReady = type !== "delivery" || (verified && !tooFar && postalOk);
+  const unverified = type === "delivery" && postalOk && !!serverPricing && !verified;
+  const minOk = type !== "delivery" || !deliveryReady || deliveryTotal >= settings.minOrder;
   const phoneDigits = phone.replace(/\D/g, "").length;
   const phoneOk = phoneDigits >= 9;
   const invalidCount = serverPricing?.invalidCount ?? 0;
@@ -132,7 +136,7 @@ export default function OrderPage() {
     if (preErr) reasons.push(t(preErr));
     return reasons;
   }, [hoursReady, user, phoneOk, type, address, postalOk, minOk, settings.minOrder, deliveryTotal, tooFar, deliveryOn, closed, open.open, scheduled, unavailable, invalidCount, preErr, t]);
-  const canPay = !!serverPricing && !shop.cartOffline && !shop.review && !shop.cartBusy && hoursReady && payBlockers.length === 0 && !paying && cart.length > 0;
+  const canPay = !!serverPricing && deliveryReady && !shop.cartOffline && !shop.review && !shop.cartBusy && hoursReady && payBlockers.length === 0 && !paying && cart.length > 0;
 
   const pay = async () => {
     if (!canPay) {
@@ -176,7 +180,7 @@ export default function OrderPage() {
       toast(t("order.placed"));
       router.push(`/track/${checkout.order.id}`);
     } catch (e) {
-      if ((e as Error).message === "payment.priceChanged") {
+      if (["payment.priceChanged", "order.deliveryUnverified", "order.deliveryRadius"].includes((e as Error).message)) {
         invalidatePricing();
         setRetry(n => n + 1);
       }
@@ -315,11 +319,20 @@ export default function OrderPage() {
                   />
                   {!postalOk && address.trim() !== "" && (
                     <p className="text-xs font-bold text-cherry-bright">
-                      We deliver within ~{coverageKm} km of Kuopio centre (postal codes 70xxx).
+                      {t("order.needPostcode")}
                     </p>
                   )}
-                  {serverPricing?.deliveryDistanceKm !== undefined && (
-                    <p className="text-xs font-bold text-cherry/60">{t("order.drivingDistance")}: {serverPricing.deliveryDistanceKm.toFixed(1)} km</p>
+                  {verified && (
+                    <p className="text-xs font-bold text-cherry/60">
+                      {t("order.drivingDistance")}: {distance.toLocaleString(lang, { maximumFractionDigits: 3 })} km
+                      {" · "}<span translate="no">Google Maps</span>
+                    </p>
+                  )}
+                  {unverified && (
+                    <div role="status" className="text-sm font-bold text-cherry-bright">
+                      {t("order.deliveryUnverified")}
+                      <button className="ml-2 min-h-11 underline" onClick={() => setRetry(n => n + 1)}>{t("cart.retry")}</button>
+                    </div>
                   )}
                   {tooFar && <p className="text-xs font-black text-cherry-bright">{t("order.deliveryRadius")}</p>}
                   {!minOk && (
@@ -383,12 +396,12 @@ export default function OrderPage() {
           </ul>
           <dl className="mt-5 space-y-1.5 border-t-2 border-gold/40 pt-4 text-sm font-bold text-cherry/80">
             <div className="flex justify-between"><dt>{t("cart.subtotal")}</dt><dd className="tabular-nums">{eur(subtotalShown)}</dd></div>
-            <div className="flex justify-between"><dt>{t("order.fee")}</dt><dd className="tabular-nums">{type === "delivery" ? (activeDiscount.freeDelivery ? t("order.free") : eur(deliveryFee)) : "—"}</dd></div>
+            <div className="flex justify-between"><dt>{t("order.fee")}</dt><dd className="tabular-nums">{type === "delivery" && deliveryReady ? (activeDiscount.freeDelivery ? t("order.free") : eur(deliveryFee)) : "—"}</dd></div>
             {activeDiscount.amount > 0 && (
               <div className="flex justify-between text-[#2e7d32]"><dt>− {activeDiscount.title}</dt><dd className="tabular-nums">−{eur(activeDiscount.amount)}</dd></div>
             )}
-            <div className="flex justify-between text-xs text-cherry/60"><dt>{t("order.vat")} {vatPct(settings.vatRate)}</dt><dd className="tabular-nums">{eur(vat)}</dd></div>
-            <div className="flex justify-between pt-2 font-display text-xl font-black text-cherry"><dt>{t("order.total")}</dt><dd className="tabular-nums">{eur(total)}</dd></div>
+            <div className="flex justify-between text-xs text-cherry/60"><dt>{t("order.vat")} {vatPct(settings.vatRate)}</dt><dd className="tabular-nums">{deliveryReady ? eur(vat) : "—"}</dd></div>
+            <div className="flex justify-between pt-2 font-display text-xl font-black text-cherry"><dt>{t("order.total")}</dt><dd className="tabular-nums">{deliveryReady ? eur(total) : "—"}</dd></div>
           </dl>
           <div className="mt-3 space-y-2">
             <label className="block text-xs font-black uppercase text-cherry/60">{t("order.promo")}</label>
@@ -435,7 +448,7 @@ export default function OrderPage() {
               canPay ? "bg-cherry-bright shadow-lift hover:-translate-y-0.5 hover:bg-cherry active:scale-[0.98]" : "bg-cherry/40 hover:bg-cherry/50"
             )}
           >
-            {paying ? `${t("order.paying")} 🔒` : serverPricing ? `${t("order.pay")} · ${eur(total)}` : t("order.pay")}
+            {paying ? `${t("order.paying")} 🔒` : serverPricing && deliveryReady ? `${t("order.pay")} · ${eur(total)}` : t("order.pay")}
           </button>
           <p className="mt-2 text-center text-[11px] text-cherry/50">
             {canPay ? t("order.secure") : t("order.payBlocked")}
