@@ -77,7 +77,7 @@ try {
       orderReads++;
       if (failOnce) { failOnce = false; return fail(503, "orders.transient"); }
       if (ordersUnavailable) return fail(503, "orders.fixtureFailure");
-      return staff ? send(queue.map((row) => ({ ...row, status }))) : fail(403, "auth.forbidden");
+      return staff ? send(queue.map((row) => row === ticket ? { ...row, status } : row)) : fail(403, "auth.forbidden");
     }
     if (path === "/api/reservations") {
       reservationReads++;
@@ -213,8 +213,37 @@ try {
   }
   await page.getByText("KB-browser", { exact: true }).first().waitFor({ state: "hidden" });
   console.log("PASS: accepted ticket progresses from preparing to ready and completed");
+
+  const old = { ...ticket, id: "KB-old", createdAt: Date.now() - 5 * 86400000, status: "cancelled" };
+  const ready = { ...ticket, id: "KB-ready", status: "ready" };
+  const changing = { ...ticket, id: "KB-changing", status: "preparing" };
+  queue = [ticket, old, ready, changing, { ...old, id: "KB-refund", refunded: true, paymentStatus: "refunded" }];
+  const row = (id) => page.locator("tbody tr").filter({ hasText: id });
+  await row(ready.id).waitFor({ timeout: 8000 });
+  assert.equal(await row(old.id).count(), 0, "cancelled orders must stay out of Live Queue");
+  assert.equal(await page.locator("tbody tr").count(), 2);
+  await row(changing.id).getByRole("checkbox").check();
+  await row(changing.id).getByText(changing.id).click();
+  const detail = page.getByText("Order KB-changing", { exact: true });
+  await detail.waitFor();
+  changing.status = "cancelled";
+  await row(changing.id).waitFor({ state: "detached", timeout: 8000 });
+  await detail.waitFor({ state: "hidden" });
+  assert.equal(await page.getByText("Advance status").count(), 0);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await row(ready.id).waitFor();
+  assert.equal(await page.locator("tbody tr").count(), 1);
+  await page.setViewportSize({ width: 1280, height: 900 });
   await page.getByRole("navigation", {name:"Admin sections"}).hover();
   const search = page.getByRole("textbox", { name:"Search sections" });
+  await search.fill("History");
+  await page.getByRole("button", { name: "History", exact: true }).click();
+  await row(old.id).getByText("cancelled", { exact: true }).first().waitFor();
+  await row(changing.id).waitFor();
+  queue = [ticket];
+  console.log("PASS: cancelled orders leave Live Queue, selection and detail but remain in History");
+
+  await page.getByRole("navigation", {name:"Admin sections"}).hover();
   await search.fill("refund");
   assert.match(await page.getByRole("navigation", {name:"Admin sections"}).innerText(), /refund/i);
   await search.fill("");

@@ -149,25 +149,26 @@ export function OrdersView({ mode }: { mode: "queue" | "history" | "refunds" }) 
   const [savingReadyTime, setSavingReadyTime] = useState(false);
   const ready = useDelayedReady(mode);
 
+  const base = useMemo(() => {
+    let list = [...orders].sort((a, b) => b.createdAt - a.createdAt);
+    if (mode === "refunds") list = list.filter((o) => o.refunded);
+    if (mode === "queue") list = list.filter((o) => !o.refunded && !["completed", "cancelled"].includes(orderStatus(o)));
+    return list;
+  }, [orders, mode, orderStatus]);
+
   useEffect(() => {
     if (!detail) return;
-    const live = orders.find((o) => o.id === detail.id);
+    const live = base.find((o) => o.id === detail.id);
+    if (!live && mode === "queue") setDetail(null);
     if (live && (live.statusOverride ?? live.status) !== (detail.statusOverride ?? detail.status)) {
       setDetail(live);
     }
-  }, [orders, detail]);
+  }, [base, detail, mode]);
 
   useEffect(() => {
     if (!detail?.estimatedReadyAt) { setReadyMinutes(String(settings.readyTimeMinutes)); return; }
     setReadyMinutes(String(Math.max(5, Math.min(240, Math.ceil((detail.estimatedReadyAt - Date.now()) / 60_000)))));
   }, [detail?.id, detail?.estimatedReadyAt, settings.readyTimeMinutes]);
-
-  const base = useMemo(() => {
-    let list = [...orders].sort((a, b) => b.createdAt - a.createdAt);
-    if (mode === "refunds") list = list.filter((o) => o.refunded);
-    if (mode === "queue") list = list.filter((o) => orderStatus(o) !== "completed" && !o.refunded);
-    return list;
-  }, [orders, mode, orderStatus]);
 
   const rows = useMemo(() => {
     let list = base;
@@ -247,13 +248,18 @@ export function OrdersView({ mode }: { mode: "queue" | "history" | "refunds" }) 
       loading={!ready}
       search={(o, q) => o.id.toLowerCase().includes(q) || o.customer.name.toLowerCase().includes(q)}
       selectable
-      bulk={(ids, clear) => (
-        <>
-          <span className="text-xs font-black text-cherry">{ids.length} selected</span>
-          <GhostBtn onClick={async () => { const results = await Promise.all(ids.map((id) => setOrderStatus(id, NEXT[orderStatus(orders.find((o) => o.id === id)!)] ?? "accepted"))); if (results.every(Boolean)) toast(`${ids.length} advanced`); clear(); }}>Advance status</GhostBtn>
-          <GhostBtn onClick={() => { downloadCSV("orders.csv", [["id", "total", "status"], ...ids.map((id) => { const o = orders.find((x) => x.id === id)!; return [o.id, o.total, orderStatus(o)]; })]); clear(); }}><Ic n="csv" size={12} /> CSV</GhostBtn>
-        </>
-      )}
+      bulk={(selected, clear) => {
+        // A refresh can remove a selected ticket while the table stays mounted.
+        const ids = mode === "queue" ? selected.filter((id) => base.some((o) => o.id === id)) : selected;
+        if (!ids.length) return null;
+        return (
+          <>
+            <span className="text-xs font-black text-cherry">{ids.length} selected</span>
+            <GhostBtn onClick={async () => { const results = await Promise.all(ids.map((id) => setOrderStatus(id, NEXT[orderStatus(orders.find((o) => o.id === id)!)] ?? "accepted"))); if (results.every(Boolean)) toast(`${ids.length} advanced`); clear(); }}>Advance status</GhostBtn>
+            <GhostBtn onClick={() => { downloadCSV("orders.csv", [["id", "total", "status"], ...ids.map((id) => { const o = orders.find((x) => x.id === id)!; return [o.id, o.total, orderStatus(o)]; })]); clear(); }}><Ic n="csv" size={12} /> CSV</GhostBtn>
+          </>
+        );
+      }}
       onRow={(o) => setDetail(o)}
       rowMenu={(o) => [
         { label: "View detail", icon: "eye", onClick: () => setDetail(o) },
