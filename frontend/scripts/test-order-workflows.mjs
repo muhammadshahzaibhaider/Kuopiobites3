@@ -29,7 +29,7 @@ try {
   const page = await context.newPage();
   const pageErrors = [];
   page.on("pageerror", (e) => pageErrors.push(e.message));
-  let closureUntil = null;
+  let closureUntil = null, closureReads = 0, staffRole = "owner";
   let confirmed = false, staff = false, cartDeletes = 0, confirmations = 0, cartReads = 0;
   let status = "placed", estimateCalls = 0, settingsPatch, signouts = 0;
   let ordersUnavailable = false, deniedPath = "";
@@ -46,12 +46,13 @@ try {
     const fail = (status, error) => route.fulfill({ status, json: { error } });
     if (path === "/api/auth/csrf") return send({ csrfToken: "a".repeat(40) });
     if (path === "/api/auth/session") return send(req.headers()["x-session-scope"] === "staff"
-      ? { user: null, role: staff ? "owner" : null } : { user, role: null });
+      ? { user: null, role: staff ? staffRole : null } : { user, role: null });
     if (path === "/api/auth/admin-login") { staff = true; return send({ role: "owner" }); }
     if (path === "/api/account/orders") { accountReads++; return send([{ ...ticket, id: "KB-personal" }]); }
     if (path === "/api/auth/reset-password") { staff = false; return send({ ok: true }); }
     if (path === "/api/auth/logout") { staff = false; signouts++; return send({ ok: true }); }
     if (path === "/api/store-closure") {
+      if (method === "GET") closureReads++;
       if (method === "PUT") {
         const { expected, change } = req.postDataJSON();
         assert.equal(expected, closureUntil);
@@ -315,8 +316,34 @@ try {
     deniedPath = "";
     console.log("PASS: staff denial clears private tickets and gates the dashboard", path);
   }
-  assert.deepEqual(pageErrors, []);
   console.log("PASS: delivery-only toggle, persisted staff sign-out and stale-tab gate");
+
+  // A kitchen-only session has no closure control. Both ticket feeds still run.
+  staffRole = "kitchen";
+  staff = true;
+  queue = [];
+  const beforeKitchen = closureReads;
+  const [ordersBefore, reservationsBefore] = reads();
+  await page.goto(origin + "/admin");
+  await page.getByText(/^Orders last refreshed/).waitFor();
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
+  await until(() => orderReads >= ordersBefore + 2 && reservationReads >= reservationsBefore + 2);
+  assert.equal(closureReads, beforeKitchen);
+  console.log("PASS: kitchen-only dashboard skips closure reads and keeps both feeds");
+
+  const prefetches = [];
+  page.on("request", req => {
+    if (req.headers()["next-router-prefetch"]) prefetches.push(new URL(req.url()).pathname);
+  });
+  await page.goto(origin + "/");
+  await until(() => closureReads > beforeKitchen);
+  await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+  await page.waitForLoadState("networkidle");
+  assert.deepEqual(prefetches.filter(path => ["/", "/account", "/order", "/dining", "/about"].includes(path)), []);
+  await page.locator('a[href="/dining"]:visible').first().click();
+  await page.waitForURL(origin + "/dining");
+  assert.deepEqual(pageErrors, []);
+  console.log("PASS: public closure reads resume and deferred dining link opens");
 } catch (error) {
   // Next installs an uncaught-exception handler. Fail CI even if it logs and continues.
   process.exitCode = 1;

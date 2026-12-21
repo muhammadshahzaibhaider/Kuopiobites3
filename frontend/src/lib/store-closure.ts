@@ -5,7 +5,7 @@ type Snapshot = { until: string | null; serverTime: number };
 export type ClosureChange = { mode: "duration"; minutes: number } | { mode: "local"; local: string }
   | { mode: "next" | "reopen" };
 
-export function useStoreClosure() {
+export function useStoreClosure(enabled: boolean) {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [active, setActive] = useState(false);
   const sequence = useRef(0);
@@ -22,6 +22,7 @@ export function useStoreClosure() {
   }, [accept]);
 
   useEffect(() => {
+    if (!enabled) return;
     const refresh = () => { if (!document.hidden) void reload(); };
     refresh();
     const timer = window.setInterval(refresh, 30_000);
@@ -33,7 +34,7 @@ export function useStoreClosure() {
       document.removeEventListener("visibilitychange", refresh);
       window.removeEventListener("online", refresh);
     };
-  }, [reload]);
+  }, [enabled, reload]);
 
   useEffect(() => {
     if (!snapshot?.until) return;

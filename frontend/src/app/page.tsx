@@ -116,7 +116,7 @@ export default function Home() {
               transition={{ delay: 0.65, duration: 0.5 }}
             >
               <Link href="/menu"><BtnPrimary pulse className="text-lg">{t("cta.order")} 🍕</BtnPrimary></Link>
-              <Link href="/dining"><BtnGhost className="text-lg">{t("cta.dining")}</BtnGhost></Link>
+              <Link prefetch={false} href="/dining"><BtnGhost className="text-lg">{t("cta.dining")}</BtnGhost></Link>
             </motion.div>
             <motion.p className="mt-6 text-sm font-bold text-cherry/60" initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: 0.85 }}>
               {RESTAURANT.address} ·{" "}
@@ -211,7 +211,7 @@ export default function Home() {
             <div className="gold-rule mt-4 w-24" />
             <p className="mt-4 text-cherry/80">{t("home.storyP1")}</p>
             <p className="mt-3 text-cherry/80">{t("home.storyP2")}</p>
-            <Link href="/about" className="mt-6 inline-block font-black text-gold-deep underline decoration-gold decoration-2 underline-offset-8 hover:text-cherry">
+            <Link prefetch={false} href="/about" className="mt-6 inline-block font-black text-gold-deep underline decoration-gold decoration-2 underline-offset-8 hover:text-cherry">
               {t("home.storyLink")}
             </Link>
           </Reveal>
