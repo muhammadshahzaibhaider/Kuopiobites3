@@ -7,7 +7,14 @@ import { GhostBtn } from "./ui";
 type Inbox = {
   total: number;
   average: number | null;
-  rows: { order_id: string; rating: number; comment: string | null; submitted_at: string }[];
+  rows: {
+    order_id: string; rating: number; comment: string | null; submitted_at: string;
+    order?: {
+      name: string | null;
+      email: string | null;
+      items: { name: string; quantity: number; variant: string | null }[];
+    };
+  }[];
 };
 const pageSize = 25;
 
@@ -52,6 +59,13 @@ export function OrderFeedbackInbox() {
             <time dateTime={row.submitted_at} className="text-sm">{date.format(new Date(row.submitted_at))}</time>
           </div>
           {row.comment && <p className="whitespace-pre-wrap break-words text-sm">{row.comment}</p>}
+          <div className="text-sm [overflow-wrap:anywhere]">
+            <p><strong>{t("feedback.name")}</strong> {row.order?.name || "—"}</p>
+            <p><strong>{t("feedback.email")}</strong> {row.order?.email || "—"}</p>
+            <p><strong>{t("feedback.items")}</strong> {row.order?.items.map(item =>
+              `${item.quantity}× ${item.name}${item.variant && item.variant !== "—" ? ` (${item.variant})` : ""}`
+            ).join(", ") || "—"}</p>
+          </div>
         </li>)}
       </ul>}
       <div className="flex flex-wrap gap-2">

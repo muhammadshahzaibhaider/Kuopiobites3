@@ -15,6 +15,11 @@ const order = { id: "KB-feedback", userId: user.id, createdAt: Date.now(), type:
   lines: [], total: 10, subtotal: 10, vat: 1.2, deliveryFee: 0, paymentStatus: "paid", customer: user };
 const shownSessions = new Set();
 const errors = [];
+const inboxPages = [];
+const orderContact = {
+  name: "<b>Order contact</b>", email: "long".repeat(15) + "@example.invalid",
+  items: [{ name: "Old pizza", quantity: 2, variant: "Perhe" }, { name: "Tea", quantity: 1, variant: "" }],
+};
 let submitted = null, submissions = 0, promptRequests = 0, feedbackAvailable = true, staffRole = "owner", signedIn = true;
 let browser;
 
@@ -57,10 +62,15 @@ async function visit(lang = "en") {
         submitted = req.postDataJSON();
         return ok({ saved: true });
       }
-      case "/api/admin/feedback":
-        return ok({ total: 1, average: 4, rows: [{
-          order_id: order.id, rating: 4, comment: submitted?.comment, submitted_at: "2026-12-04T14:00:00Z",
-        }] });
+      case "/api/admin/feedback": {
+        const page = Number(url.searchParams.get("page"));
+        inboxPages.push(page);
+        const row = { order_id: order.id, rating: 4, comment: submitted?.comment, submitted_at: "2026-12-04T14:00:00Z" };
+        return ok({ total: 26, average: 4, rows: page === 0 ? [
+          { ...row, order: orderContact },
+          ...Array.from({ length: 24 }, (_, i) => ({ ...row, order_id: "KB-" + i, comment: null })),
+        ] : [{ ...row, order_id: "KB-history" }] });
+      }
       default: return ok([]);
     }
   });
@@ -137,6 +147,28 @@ try {
   assert.equal(await nextVisit.page.getByText(comment, { exact: true }).count(), 1);
   assert.equal(await nextVisit.page.getByText("Plain text", { exact: true }).count(), 0);
   assert.equal(await nextVisit.page.getByText("Total feedback", { exact: true }).count(), 1);
+  const inbox = nextVisit.page.locator("section").filter({ hasText: "Average rating" }).last();
+  await inbox.getByText(orderContact.name).waitFor();
+  assert.equal(await inbox.locator("b").count(), 0);
+  await inbox.getByText(orderContact.email).waitFor();
+  await inbox.getByText("2× Old pizza (Perhe), 1× Tea").waitFor();
+  assert.equal(await inbox.evaluate(el => el.scrollWidth <= el.clientWidth), true);
+  assert.deepEqual(inboxPages, [0]);
+  await inbox.getByRole("button", { name: "Next", exact: true }).click();
+  await inbox.getByText(/KB-history/).waitFor();
+  assert.equal(await inbox.getByText(orderContact.email).count(), 0);
+  assert.equal(await inbox.getByText(comment, { exact: true }).count(), 1);
+  await inbox.getByRole("button", { name: "Previous", exact: true }).click();
+  await inbox.getByText(orderContact.email).waitFor();
+  assert.deepEqual(inboxPages, [0, 1, 0]);
+  await nextVisit.page.evaluate(() => localStorage.setItem("kb_lang", "fi"));
+  await nextVisit.page.reload();
+  for (const label of ["Asiakkaan nimi", "Sähköposti", "Tilatut tuotteet"]) {
+    await nextVisit.page.getByText(label, { exact: true }).first().waitFor();
+  }
+  await nextVisit.page.getByText(orderContact.email).waitFor();
+  await nextVisit.page.evaluate(() => localStorage.setItem("kb_lang", "en"));
+  console.log("PASS: mobile owner details, plain text, variants, EN/FI, pagination and no stale contact");
   staffRole = "manager";
   await nextVisit.page.reload();
   await nextVisit.page.getByRole("button", { name: "Open navigation" }).waitFor();
@@ -144,6 +176,8 @@ try {
   await nextVisit.page.getByRole("button", { name: "Customers", exact: true }).click();
   assert.equal(await nextVisit.page.getByRole("button", { name: "Feedback", exact: true }).count(), 0);
   assert.equal(await nextVisit.page.getByText("Average rating").count(), 0);
+  assert.equal(await nextVisit.page.getByText(orderContact.email).count(), 0);
+  assert.deepEqual(inboxPages, [0, 1, 0, 0]);
   console.log("PASS: owner inbox statistics and literal comments, and no inbox for a manager with a saved tab");
 
   signedIn = false;
