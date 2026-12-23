@@ -1,5 +1,5 @@
 import { listItems } from "./supabase-menu";
-import { cartWeightKg, deliveryCoverageKm, deliveryFeeFor, resolveDeliveryDistanceKm } from "./delivery";
+import { cartWeightKg, deliveryCoverageKm, deliveryFeeFor, resolveDeliveryRoute, type DeliveryRoute } from "./delivery";
 import { loadSettings as loadSupabaseSettings } from "./supabase-settings";
 import { computeDiscount, todayDayH, validatePreorder } from "./lib/v3";
 import { expectedUnitPrice, priceEachLine, type LineErrorCode, type PricedLine } from "./lib/line-pricing";
@@ -19,6 +19,8 @@ export interface PricedCart {
   subtotal: number;
   deliveryFee: number;
   deliveryDistanceKm?: number;
+  deliveryStatus?: DeliveryRoute["status"];
+  postcodeConflict?: boolean;
   weightKg: number;
   discount: { title: string; amount: number; offerId?: string; freeDelivery?: boolean } | undefined;
   /** cart line key → the part of `discount.amount` that belongs to that line */
@@ -37,6 +39,8 @@ export interface PricedLines {
   subtotal: number;
   deliveryFee: number;
   deliveryDistanceKm?: number;
+  deliveryStatus?: DeliveryRoute["status"];
+  postcodeConflict?: boolean;
   weightKg: number;
   discount: { title: string; amount: number; offerId?: string; freeDelivery?: boolean } | undefined;
   /** cart line key → the part of `discount.amount` that belongs to that line */
@@ -61,10 +65,28 @@ async function totalsFor(
 ) {
   const subtotal = Math.round(priced.reduce((a, l) => a + l.qty * l.unitPrice, 0) * 100) / 100;
   const weightKg = cartWeightKg(items, priced);
-  const deliveryDistanceKm = type === "delivery" ? await resolveDeliveryDistanceKm(address) : undefined;
-  const disc = computeDiscount(s, priced, subtotal, lang, code, { type, distanceKm: deliveryDistanceKm, weightKg }, items);
-  let deliveryFee = type === "delivery" ? deliveryFeeFor(s, deliveryDistanceKm, weightKg) : 0;
-  if (disc.freeDelivery && type === "delivery") deliveryFee = 0;
+  const route = type === "delivery" && s.deliveryEnabled !== false ? await resolveDeliveryRoute(address) : undefined;
+  const priceAt = (distanceKm?: number) => {
+    const disc = computeDiscount(s, priced, subtotal, lang, code, { type, distanceKm, weightKg }, items);
+    const deliveryFee = type === "delivery" && !disc.freeDelivery ? deliveryFeeFor(s, distanceKm, weightKg) : 0;
+    return { disc, deliveryFee };
+  };
+  let deliveryDistanceKm = route?.km;
+  let {disc, deliveryFee} = priceAt(deliveryDistanceKm);
+  // Multiple mapped buildings can share a postal address. Do not let the
+  // provider's result order decide eligibility, discounts or the amount due.
+  const limit = deliveryCoverageKm(s);
+  const outside = (km: number) => limit > 0 && km > limit;
+  const ambiguous = route?.km !== undefined && route.alternatives?.some(km => {
+    const other = priceAt(km);
+    return outside(km) !== outside(route.km) || other.deliveryFee !== deliveryFee ||
+      other.disc.amount !== disc.amount || other.disc.offer?.id !== disc.offer?.id ||
+      other.disc.freeDelivery !== disc.freeDelivery;
+  });
+  if (ambiguous) {
+    deliveryDistanceKm = undefined;
+    ({disc, deliveryFee} = priceAt(undefined));
+  }
   const total = Math.max(0, Math.round((subtotal - disc.amount + deliveryFee) * 100) / 100);
   // prices include VAT; vatRate is a fraction (0.135 = 13.5 %), so the VAT share is total × r / (1 + r)
   const vat = includedVat(total, s.vatRate);
@@ -72,6 +94,8 @@ async function totalsFor(
     subtotal,
     weightKg,
     deliveryDistanceKm,
+    deliveryStatus: ambiguous ? "mismatch" as const : route?.status,
+    postcodeConflict: route?.km !== undefined && route.postcodeConflict,
     deliveryFee,
     total,
     vat,
@@ -180,7 +204,7 @@ export async function validateOrder(
   const priced = await priceCart(s, body.lines, body.type, body.lang ?? "en", body.code, items, body.address);
   const coverageKm = deliveryCoverageKm(s);
   if (body.type === "delivery" && s.deliveryEnabled === false) throw new Error("order.deliveryOff");
-  if (body.type === "delivery" && coverageKm > 0 && priced.deliveryDistanceKm === undefined)
+  if (body.type === "delivery" && (coverageKm > 0 || priced.deliveryStatus === "mismatch" || priced.deliveryStatus === "address") && priced.deliveryDistanceKm === undefined)
     throw new Error("order.deliveryUnverified");
   if (body.type === "delivery" && priced.deliveryDistanceKm !== undefined && coverageKm > 0 && priced.deliveryDistanceKm > coverageKm)
     throw new Error("order.deliveryRadius");

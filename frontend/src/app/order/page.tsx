@@ -23,7 +23,24 @@ export default function OrderPage() {
   const { cart, cartSubtotal, settings, settingsReady, user, setQty, removeLine, syncCart, startCheckout, toast, updateUser, priceCart, serverPricing: latestPricing, invalidatePricing } = shop;
 
   const [type, setType] = useState<"pickup" | "delivery">("pickup");
-  const [address, setAddress] = useState("");
+  const [building, setBuilding] = useState<string | null>(null);
+  const [staircase, setStaircase] = useState("");
+  const [apartment, setApartment] = useState("");
+  const [confirmed, setConfirmed] = useState(false);
+  const street = building ?? user?.addresses.find(item => item.trim()) ?? "";
+  const stair = staircase.trim();
+  const flat = apartment.trim();
+  const unit = stair && !flat ? "porras " + stair : [stair, flat].filter(Boolean).join(" ");
+  const address = type === "delivery" ? [street.trim(), unit].filter(Boolean).join(", ") : "";
+  const unitValid = (!stair || /^[a-zåäö]$/iu.test(stair)) &&
+    (!flat || (stair ? /^\d{1,4}[a-zåäö]?$/iu : /^[a-zåäö]? *\d{1,4}[a-zåäö]?$/iu).test(flat));
+  const addressValid = type !== "delivery" || (unitValid && address.length <= 200);
+  const skipSave = !!user && !user.addresses.includes(address) && (address.length > 160 || user.addresses.length >= 6);
+  const selectAddress = (value: string) => {
+    setBuilding(value);
+    setStaircase("");
+    setApartment("");
+  };
   const [note, setNote] = useState("");
   const [phone, setPhone] = useState(user?.phone ?? "");
   const [paying, setPaying] = useState(false);
@@ -86,24 +103,31 @@ export default function OrderPage() {
     return () => { live = false; };
   }, [user, settings.orderStreak?.enabled]);
   useEffect(() => {
-    if (type !== "delivery" || address.trim()) return;
-    const saved = user?.addresses?.find((item) => item.trim());
-    if (saved) setAddress(saved);
-  }, [type, user?.addresses, address]);
+    setBuilding(null);
+    setStaircase("");
+    setApartment("");
+    setConfirmed(false);
+  }, [user?.id]);
 
   useEffect(() => {
     invalidatePricing();
-    if (shop.cartBusy || shop.cartOffline || shop.review) return;
+    if (!addressValid || shop.cartBusy || shop.cartOffline || shop.review) return;
     const timer = window.setTimeout(() => { void priceCart(type, code || undefined, address || undefined, lang, reward); }, 350);
     return () => window.clearTimeout(timer);
-  }, [cart, type, code, address, lang, reward, retry, shop.cartBusy, shop.cartOffline, shop.review, priceCart, invalidatePricing]);
+  }, [cart, type, code, address, addressValid, lang, reward, retry, shop.cartBusy, shop.cartOffline, shop.review, priceCart, invalidatePricing]);
 
-  const kuopioPostcode = /\b70\s?\d{3}\b/.test(address);
+  const kuopioPostcode = /\b(?:70 ?\d{3}|70\d \d{2})\b/.test(street);
   const postalOk = type !== "delivery" || kuopioPostcode;
   const deliveryTotal = serverPricing?.total ?? localTotal;
-  const minOk = type !== "delivery" || deliveryTotal >= settings.minOrder;
   const coverageKm = deliveryCoverageKm(settings);
-  const tooFar = type === "delivery" && serverPricing?.deliveryDistanceKm !== undefined && coverageKm > 0 && serverPricing.deliveryDistanceKm > coverageKm;
+  const distance = serverPricing?.deliveryDistanceKm;
+  const hasDistance = (serverPricing?.deliveryStatus === "verified" || serverPricing?.deliveryStatus === "estimated") && typeof distance === "number" && Number.isFinite(distance) && distance >= 0;
+  const tooFar = type === "delivery" && hasDistance && coverageKm > 0 && distance > coverageKm;
+  const deliveryReady = type !== "delivery" || (addressValid && hasDistance && !tooFar && postalOk);
+  const unverified = type === "delivery" && addressValid && postalOk && !!serverPricing && !hasDistance;
+  useEffect(() => { setConfirmed(false); }, [address, type, distance, deliveryFee, deliveryReady, serverPricing?.postcodeConflict]);
+  const minimumMessage = t("order.deliveryMinimum").replace("{min}", eur(settings.minOrder)).replace("{more}", eur(Math.max(0, settings.minOrder - deliveryTotal)));
+  const minOk = type !== "delivery" || !deliveryReady || deliveryTotal >= settings.minOrder;
   const phoneDigits = phone.replace(/\D/g, "").length;
   const phoneOk = phoneDigits >= 9;
   const invalidCount = serverPricing?.invalidCount ?? 0;
@@ -122,7 +146,7 @@ export default function OrderPage() {
     if (!phoneOk) reasons.push(t("order.needPhone"));
     if (type === "delivery" && !address.trim()) reasons.push(t("order.needAddress"));
     else if (!postalOk) reasons.push(t("order.needPostcode"));
-    if (!minOk) reasons.push(`Delivery minimum is ${eur(settings.minOrder)} — add ${eur(Math.max(0, settings.minOrder - deliveryTotal))} more.`);
+    if (!minOk) reasons.push(minimumMessage);
     if (type === "delivery" && !deliveryOn) reasons.push(t("order.deliveryOff"));
     if (tooFar) reasons.push(t("order.deliveryRadius"));
     if (closed) reasons.push(t("order.temporarilyClosed"));
@@ -131,8 +155,8 @@ export default function OrderPage() {
     if (invalidCount > 0) reasons.push(t("cart.issuesBlock"));
     if (preErr) reasons.push(t(preErr));
     return reasons;
-  }, [hoursReady, user, phoneOk, type, address, postalOk, minOk, settings.minOrder, deliveryTotal, tooFar, deliveryOn, closed, open.open, scheduled, unavailable, invalidCount, preErr, t]);
-  const canPay = !!serverPricing && !shop.cartOffline && !shop.review && !shop.cartBusy && hoursReady && payBlockers.length === 0 && !paying && cart.length > 0;
+  }, [hoursReady, user, phoneOk, type, address, postalOk, minOk, minimumMessage, tooFar, deliveryOn, closed, open.open, scheduled, unavailable, invalidCount, preErr, t]);
+  const canPay = !!serverPricing && deliveryReady && (type === "pickup" || confirmed) && !shop.cartOffline && !shop.review && !shop.cartBusy && hoursReady && payBlockers.length === 0 && !paying && cart.length > 0;
 
   const pay = async () => {
     if (!canPay) {
@@ -143,7 +167,7 @@ export default function OrderPage() {
     submitting.current = true;
     setPaying(true);
     try {
-    if (type === "delivery" && !user.addresses.includes(address)) {
+    if (type === "delivery" && !skipSave && !user.addresses.includes(address)) {
       await updateUser({ addresses: [...user.addresses, address] });
     }
     const digits = (phone || "").replace(/\D/g, "");
@@ -176,7 +200,7 @@ export default function OrderPage() {
       toast(t("order.placed"));
       router.push(`/track/${checkout.order.id}`);
     } catch (e) {
-      if ((e as Error).message === "payment.priceChanged") {
+      if (["payment.priceChanged", "order.deliveryUnverified", "order.deliveryRadius"].includes((e as Error).message)) {
         invalidatePricing();
         setRetry(n => n + 1);
       }
@@ -300,7 +324,7 @@ export default function OrderPage() {
                   {user && user.addresses.length > 0 && (
                     <div className="flex flex-wrap gap-2">
                       {user.addresses.map((a) => (
-                        <button key={a} onClick={() => setAddress(a)} className={cx("min-h-[40px] rounded-full border px-3 text-xs font-bold", address === a ? "border-cherry bg-cherry text-cream" : "border-cherry/20 text-cherry")}>
+                        <button key={a} disabled={paying} onClick={() => selectAddress(a)} className={cx("min-h-[40px] max-w-full break-words rounded-full border px-3 text-xs font-bold", address === a ? "border-cherry bg-cherry text-cream" : "border-cherry/20 text-cherry")}>
                           {a}
                         </button>
                       ))}
@@ -309,27 +333,62 @@ export default function OrderPage() {
                   <textarea
                     rows={2}
                     className="min-h-[64px] w-full rounded-2xl border border-cherry/20 bg-cream px-4 py-3 text-sm font-bold"
-                    placeholder="Street, number, postal code (70xxx), city"
-                    value={address}
-                    onChange={(e) => setAddress(e.target.value)}
+                    aria-label={t("order.street")}
+                    placeholder={t("order.street")}
+                    disabled={paying}
+                    value={street}
+                    onChange={(e) => setBuilding(e.target.value)}
                   />
+                  <div className="grid grid-cols-2 gap-2 text-xs font-bold">
+                    <label>{t("order.staircase")}
+                      <input className="mt-1 min-h-11 w-full rounded-xl border border-cherry/20 bg-cream px-3 text-base"
+                        placeholder="B" disabled={paying} value={staircase} onChange={e => setStaircase(e.target.value)} />
+                    </label>
+                    <label>{t("order.apartment")}
+                      <input className="mt-1 min-h-11 w-full rounded-xl border border-cherry/20 bg-cream px-3 text-base"
+                        placeholder="53" disabled={paying} value={apartment} onChange={e => setApartment(e.target.value)} />
+                    </label>
+                  </div>
+                  <p className="text-xs font-bold">{t("order.unitHint")}</p>
+                  {!addressValid && <p role="alert">{t(address.length > 200 ? "order.addressLength" : "order.unitError")}</p>}
                   {!postalOk && address.trim() !== "" && (
                     <p className="text-xs font-bold text-cherry-bright">
-                      We deliver within ~{coverageKm} km of Kuopio centre (postal codes 70xxx).
+                      {t("order.needPostcode")}
                     </p>
                   )}
-                  {serverPricing?.deliveryDistanceKm !== undefined && (
-                    <p className="text-xs font-bold text-cherry/60">{t("order.drivingDistance")}: {serverPricing.deliveryDistanceKm.toFixed(1)} km</p>
+                  {hasDistance && (
+                    <p className="text-xs font-bold text-cherry/60">
+                      {t(serverPricing?.deliveryStatus === "estimated" ? "order.estimatedDistance" : "order.drivingDistance")}: {distance.toLocaleString(lang, { maximumFractionDigits: 4 })} km
+                      {serverPricing?.deliveryStatus === "estimated" && <>{" · "}<a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer" className="underline" translate="no">© OpenStreetMap contributors</a></>}
+                    </p>
                   )}
+                  {unverified && (
+                    <div role="status" className="text-sm font-bold text-cherry-bright">
+                      {t(serverPricing?.deliveryStatus === "address" ? "order.checkBuilding" :
+                        serverPricing?.deliveryStatus === "mismatch" ? "order.mismatch" : "order.deliveryUnverified")}
+                      <button className="ml-2 min-h-11 underline" onClick={() => setRetry(n => n + 1)}>{t("cart.retry")}</button>
+                    </div>
+                  )}
+                  {deliveryReady && serverPricing?.postcodeConflict && (
+                    <p role="alert" className="text-sm font-bold text-cherry-bright">{t("order.postcodeConflict")}</p>
+                  )}
+                  {deliveryReady && (
+                    <label className="flex min-h-11 items-center gap-3 text-sm font-bold">
+                      <input type="checkbox" className="size-5 shrink-0" disabled={paying}
+                        checked={confirmed} onChange={e => setConfirmed(e.target.checked)} />
+                      <span className="min-w-0 break-words">{t("order.confirmAddress")} <strong>{address}</strong></span>
+                    </label>
+                  )}
+                  {deliveryReady && skipSave && <p className="text-xs">{t("order.skipSave")}</p>}
                   {tooFar && <p className="text-xs font-black text-cherry-bright">{t("order.deliveryRadius")}</p>}
                   {!minOk && (
                     <p className="text-xs font-bold text-cherry-bright">
-                      Delivery minimum is {eur(settings.minOrder)} — add {eur(settings.minOrder - cartSubtotal)} more.
+                      {minimumMessage}
                     </p>
                   )}
                   <input
                     className="min-h-[44px] w-full rounded-2xl border border-cherry/20 bg-cream px-4 text-sm font-bold"
-                    placeholder="Phone for the courier"
+                    placeholder={t("order.courierPhone")}
                     value={phone}
                     onChange={(e) => setPhone(e.target.value)}
                   />
@@ -338,7 +397,7 @@ export default function OrderPage() {
               <textarea
                 rows={2}
                 className="mt-3 min-h-[56px] w-full rounded-2xl border border-cherry/20 bg-cream px-4 py-3 text-sm font-bold"
-                placeholder="Note for the kitchen (allergies, door code…)"
+                placeholder={t("order.note")}
                 value={note}
                 onChange={(e) => setNote(e.target.value)}
               />
@@ -383,12 +442,12 @@ export default function OrderPage() {
           </ul>
           <dl className="mt-5 space-y-1.5 border-t-2 border-gold/40 pt-4 text-sm font-bold text-cherry/80">
             <div className="flex justify-between"><dt>{t("cart.subtotal")}</dt><dd className="tabular-nums">{eur(subtotalShown)}</dd></div>
-            <div className="flex justify-between"><dt>{t("order.fee")}</dt><dd className="tabular-nums">{type === "delivery" ? (activeDiscount.freeDelivery ? t("order.free") : eur(deliveryFee)) : "—"}</dd></div>
+            <div className="flex justify-between"><dt>{t("order.fee")}</dt><dd className="tabular-nums">{type === "delivery" && deliveryReady ? (activeDiscount.freeDelivery ? t("order.free") : eur(deliveryFee)) : "—"}</dd></div>
             {activeDiscount.amount > 0 && (
               <div className="flex justify-between text-[#2e7d32]"><dt>− {activeDiscount.title}</dt><dd className="tabular-nums">−{eur(activeDiscount.amount)}</dd></div>
             )}
-            <div className="flex justify-between text-xs text-cherry/60"><dt>{t("order.vat")} {vatPct(settings.vatRate)}</dt><dd className="tabular-nums">{eur(vat)}</dd></div>
-            <div className="flex justify-between pt-2 font-display text-xl font-black text-cherry"><dt>{t("order.total")}</dt><dd className="tabular-nums">{eur(total)}</dd></div>
+            <div className="flex justify-between text-xs text-cherry/60"><dt>{t("order.vat")} {vatPct(settings.vatRate)}</dt><dd className="tabular-nums">{deliveryReady ? eur(vat) : "—"}</dd></div>
+            <div className="flex justify-between pt-2 font-display text-xl font-black text-cherry"><dt>{t("order.total")}</dt><dd className="tabular-nums">{deliveryReady ? eur(total) : "—"}</dd></div>
           </dl>
           <div className="mt-3 space-y-2">
             <label className="block text-xs font-black uppercase text-cherry/60">{t("order.promo")}</label>
@@ -420,7 +479,7 @@ export default function OrderPage() {
               {payBlockers.map((reason) => <li key={reason}>{reason}</li>)}
             </ul>
           )}
-          {!serverPricing && (
+          {addressValid && !serverPricing && (
             <div role="status" className="mt-3 text-sm font-bold">
               {t(shop.priceFailed ? "cart.priceFailed" : "cart.checking")}
               {shop.priceFailed && <button className="ml-2 min-h-11 underline" onClick={() => setRetry(n => n + 1)}>{t("cart.retry")}</button>}
@@ -435,7 +494,7 @@ export default function OrderPage() {
               canPay ? "bg-cherry-bright shadow-lift hover:-translate-y-0.5 hover:bg-cherry active:scale-[0.98]" : "bg-cherry/40 hover:bg-cherry/50"
             )}
           >
-            {paying ? `${t("order.paying")} 🔒` : serverPricing ? `${t("order.pay")} · ${eur(total)}` : t("order.pay")}
+            {paying ? `${t("order.paying")} 🔒` : serverPricing && deliveryReady ? `${t("order.pay")} · ${eur(total)}` : t("order.pay")}
           </button>
           <p className="mt-2 text-center text-[11px] text-cherry/50">
             {canPay ? t("order.secure") : t("order.payBlocked")}
