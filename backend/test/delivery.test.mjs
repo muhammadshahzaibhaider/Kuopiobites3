@@ -103,6 +103,15 @@ test("retain house letters, Finnish characters and ranges and remove apartment d
   assert.equal(deliveryBuilding("Testi Tie 7–9 A 11, 70100"), "Testi Tie 7-9, 70100 Kuopio, Finland");
 });
 
+test("saved city-first and FI addresses resolve to the same building without losing house letters", () => {
+  for (const address of ["Testikatu 7B, Kuopio, 70820", "Testikatu 7B B53, Kuopio 70820, Finland",
+    "Testikatu 7B, 70820 Kuopio, FI", "Testikatu 7B, Kuopio FI-70820, B 53"])
+    assert.equal(deliveryBuilding(address), "Testikatu 7B, 70820 Kuopio, Finland", address);
+  for (const address of ["Testikatu 7B, Helsinki, 70820", "Testikatu 7B B23, Kuopio 70820, B53",
+    "Testikatu 7B, Kuopio 70820 Helsinki", "Testikatu 7B, Kuopio 00100", "Testikatu 7B, 70820 Kuopio, FI A12 B53"])
+    assert.equal(deliveryBuilding(address), undefined, address);
+});
+
 test("invalid or conflicting units, notes and foreign postcodes never reach either provider", async t => {
   const api = t.mock.method(globalThis,"fetch", () => { throw Error("unexpected"); });
   for (const input of ["Testikatu 7 B53, 70100 Kuopio, A12", "Testikatu 7 B, 70100",

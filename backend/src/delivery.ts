@@ -16,7 +16,9 @@ const staircase = /^(?:porras|staircase) +[a-zåäö]$/iu;
 export function deliveryBuilding(address?: string): string | undefined {
   if (!address || address.length > 200 || address.includes("|")) return;
   const text = address.normalize("NFC").replace(/[–—]/g, "-").replace(/[\s,]+/g, " ").trim();
-  const parts = text.match(/^(.+?) (?:FI-)?(70 ?\d{3}|70\d \d{2})(?: Kuopio)?(?: Finland| Suomi)?(?: (.+))?$/iu);
+  // Older saved addresses may put the city before the postcode. Only
+  // normalize the lookup copy, keeping the original for the courier.
+  const parts = text.match(/^(.+?)(?: Kuopio)? (?:FI-)?(70 ?\d{3}|70\d \d{2})(?: Kuopio)?(?: Finland| Suomi| FI)?(?: (.+))?$/iu);
   if (!parts) return;
   const [, line, postcode, tail] = parts;
   const house = line.match(/^([\p{L}][\p{L}.'’ -]*\p{L}) ([1-9]\d{0,3}[a-zåäö]?(?:-[1-9]\d{0,3}[a-zåäö]?)?)(?: (.+))?$/iu);

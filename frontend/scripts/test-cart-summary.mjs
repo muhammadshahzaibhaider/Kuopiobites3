@@ -73,6 +73,11 @@ try {
         const lines = req.postDataJSON().lines.map(line => line.pizza?.builder ? { ...line, unitPrice:14 } : line);
         const total = lines.reduce((s,l)=>s+l.unitPrice*l.qty,0);
         if (req.postDataJSON().type === "delivery") {
+          if (mode === "legacy" || mode === "incomplete" || mode === "rejected") {
+            return send({lines, total:total+6, subtotal:total, deliveryFee:6, vat:1, invalidCount:0,
+              deliveryDistanceKm:8.8, rewardApplied:false, weightKg:mode==="incomplete" ? undefined : 0,
+              deliveryStatus:mode==="rejected" ? "mismatch" : undefined});
+          }
           if (req.postDataJSON().address?.startsWith("Slow street")) {
             await sleep(1300);
             return send({lines, total, subtotal:total, deliveryDistanceKm:4, deliveryStatus:"verified", deliveryFee:0, vat:1, invalidCount:0});
@@ -369,6 +374,28 @@ try {
   const stair = page.getByLabel("Staircase (optional)");
   const flat = page.getByLabel("Apartment (optional)");
   const confirm = page.getByRole("checkbox",{name:/I confirm delivery to/});
+  mode="legacy";
+  await destination.fill("Example street 7B, 70820 Kuopio");
+  await page.getByText(/Estimated distance/).waitFor();
+  assert.equal(await fee.innerText(),"€6.00");
+  assert.ok(await pay.isDisabled());
+  await confirm.check();
+  assert.ok(await pay.isEnabled());
+  await flat.fill("53");
+  await verifyError.waitFor();
+  assert.ok(await pay.isDisabled());
+  mode="incomplete";
+  const incomplete = page.waitForResponse("**/api/cart/price");
+  await flat.fill("");
+  assert.equal((await (await incomplete).json()).data.weightKg, undefined);
+  await verifyError.waitFor();
+  assert.ok(await pay.isDisabled());
+  mode="rejected";
+  await destination.fill("Example street 2, 70820 Kuopio");
+  await page.getByText(/map did not match/).waitFor();
+  assert.ok(await pay.isDisabled());
+  console.log("PASS complete previous API building quote, rejected units, partial response and explicit mismatch");
+  mode="";
   await destination.fill("Example street 1, 70820 Kuopio");
   await stair.fill("B");
   await flat.fill("B53");

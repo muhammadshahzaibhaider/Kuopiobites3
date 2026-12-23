@@ -824,9 +824,17 @@ export function ShopProvider({ children }: { children: React.ReactNode }) {
         if (!entry || entry.qty !== line.qty || entry.error || entry.unitPrice === null || !Number.isFinite(entry.unitPrice))
           lineErrors[line.key] = entry?.error || "validation.invalidLine";
       }
+      // During a rolling release the previous API supplies a numeric distance
+      // without a status. Only accept its complete quote for a plain building.
+      // Units still require the API that separates them from map lookups.
+      const legacyBuilding = type === "delivery" && !("deliveryStatus" in p) && !("postcodeConflict" in p) &&
+        typeof p.rewardApplied === "boolean" && Number.isFinite(p.weightKg) && p.weightKg >= 0 &&
+        typeof p.deliveryDistanceKm === "number" && Number.isFinite(p.deliveryDistanceKm) && p.deliveryDistanceKm >= 0 &&
+        /^[\p{L}][\p{L}.'’ -]* [1-9]\d{0,3}[a-zåäö]?,? +70\d{3}(?: +Kuopio)?(?:,? +(?:Finland|Suomi))?$/iu.test(address ?? "");
       setQuoted({
         total: p.total, subtotal: p.subtotal, deliveryFee: p.deliveryFee, vat: p.vat,
-        postcodeConflict: p.postcodeConflict, deliveryStatus: p.deliveryStatus, deliveryDistanceKm: p.deliveryDistanceKm, weightKg: p.weightKg, discount: p.discount,
+        postcodeConflict: p.postcodeConflict, deliveryStatus: legacyBuilding ? "estimated" : p.deliveryStatus,
+        deliveryDistanceKm: p.deliveryDistanceKm, weightKg: p.weightKg, discount: p.discount,
         lineDiscounts: p.lineDiscounts ?? {}, invalidCount: Math.max(p.invalidCount, Object.keys(lineErrors).length), lineErrors,
         cartSig: sig, requestKey: sig,
       });
