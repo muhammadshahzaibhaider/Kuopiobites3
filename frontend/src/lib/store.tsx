@@ -104,8 +104,6 @@ interface ShopCtx {
   serverPricing: {
     requestKey: string;
     total: number; subtotal: number; deliveryFee: number; vat: number;
-    postcodeConflict?: boolean;
-    deliveryStatus?: api.CartQuote["deliveryStatus"];
     deliveryDistanceKm?: number; weightKg?: number;
     discount?: { title: string; amount: number; offerId?: string; freeDelivery?: boolean };
     /** cart line key → the part of `discount.amount` that belongs to that line */
@@ -824,16 +822,8 @@ export function ShopProvider({ children }: { children: React.ReactNode }) {
         if (!entry || entry.qty !== line.qty || entry.error || entry.unitPrice === null || !Number.isFinite(entry.unitPrice))
           lineErrors[line.key] = entry?.error || "validation.invalidLine";
       }
-      // During a rolling release the previous API supplies a numeric distance
-      // without a status. Only accept its complete quote for a plain building.
-      // Units still require the API that separates them from map lookups.
-      const legacyBuilding = type === "delivery" && !("deliveryStatus" in p) && !("postcodeConflict" in p) &&
-        typeof p.rewardApplied === "boolean" && Number.isFinite(p.weightKg) && p.weightKg >= 0 &&
-        typeof p.deliveryDistanceKm === "number" && Number.isFinite(p.deliveryDistanceKm) && p.deliveryDistanceKm >= 0 &&
-        /^[\p{L}][\p{L}.'’ -]* [1-9]\d{0,3}[a-zåäö]?,? +70\d{3}(?: +Kuopio)?(?:,? +(?:Finland|Suomi))?$/iu.test(address ?? "");
       setQuoted({
         total: p.total, subtotal: p.subtotal, deliveryFee: p.deliveryFee, vat: p.vat,
-        postcodeConflict: p.postcodeConflict, deliveryStatus: legacyBuilding ? "estimated" : p.deliveryStatus,
         deliveryDistanceKm: p.deliveryDistanceKm, weightKg: p.weightKg, discount: p.discount,
         lineDiscounts: p.lineDiscounts ?? {}, invalidCount: Math.max(p.invalidCount, Object.keys(lineErrors).length), lineErrors,
         cartSig: sig, requestKey: sig,
@@ -1050,7 +1040,6 @@ export function ShopProvider({ children }: { children: React.ReactNode }) {
     const stillValid = () => checkoutSession === sessionGeneration.current && checkoutQuote === priceGen.current &&
       !hydrating.current && !writing.current && !blocked.current;
     if (!stillValid() || !user || user.id !== o.userId || !serverPricing ||
-        (o.type === "delivery" && serverPricing.deliveryStatus !== "verified" && serverPricing.deliveryStatus !== "estimated") ||
         serverPricing.total !== o.total || serverPricing.invalidCount ||
         serverPricing.requestKey !== quoteIdentity(o.lines, o.type, o.code, o.address, o.lang, o.redeemStreak))
       throw new Error("payment.priceChanged");

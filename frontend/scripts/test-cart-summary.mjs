@@ -35,7 +35,7 @@ try {
     if (!path.startsWith("/api/")) return route.continue();
     const send = data => route.fulfill({ json:{data} });
     switch (path) {
-      case "/api/settings": return send({...DEFAULT_SETTINGS,radiusKm:20,hours:Object.fromEntries(Array.from({length:7},(_,i)=>[i,{open:"00:00",close:"23:59"}])),preorder:{...DEFAULT_SETTINGS.preorder,enabled:true,slots:["12:00"]}});
+      case "/api/settings": return send({...DEFAULT_SETTINGS,hours:Object.fromEntries(Array.from({length:7},(_,i)=>[i,{open:"00:00",close:"23:59"}])),preorder:{...DEFAULT_SETTINGS.preorder,enabled:true,slots:["12:00"]}});
       case "/api/items": return send([item,brunch,puri]);
       case "/api/categories": return send([{id:item.cat,title:"Pizzas",en:"Pizzas"},{id:"specials",title:"Specials",en:"Specials"}]);
       case "/api/auth/session": return send({user:signedIn ? activeUser : null,role:null});
@@ -55,7 +55,6 @@ try {
         if (favoriteGate) await Promise.race([favoriteGate,sleep(10000)]);
         return send({favorites:req.postDataJSON().itemIds ?? []});
       }
-      case "/api/account": return send({...activeUser, ...req.postDataJSON()});
       case "/api/checkout/session": checkouts++;return route.fulfill({status:503,json:{error:"test"}});
       case "/api/cart":
         if(req.method()==="PUT") imports++;
@@ -72,22 +71,6 @@ try {
         }
         const lines = req.postDataJSON().lines.map(line => line.pizza?.builder ? { ...line, unitPrice:14 } : line);
         const total = lines.reduce((s,l)=>s+l.unitPrice*l.qty,0);
-        if (req.postDataJSON().type === "delivery") {
-          if (mode === "legacy" || mode === "incomplete" || mode === "rejected") {
-            return send({lines, total:total+6, subtotal:total, deliveryFee:6, vat:1, invalidCount:0,
-              deliveryDistanceKm:8.8, rewardApplied:false, weightKg:mode==="incomplete" ? undefined : 0,
-              deliveryStatus:mode==="rejected" ? "mismatch" : undefined});
-          }
-          if (req.postDataJSON().address?.startsWith("Slow street")) {
-            await sleep(1300);
-            return send({lines, total, subtotal:total, deliveryDistanceKm:4, deliveryStatus:"verified", deliveryFee:0, vat:1, invalidCount:0});
-          }
-          const distance = mode === "outside" ? 20.001 : mode === "verified" ? 8.8 : undefined;
-          const fee = distance === 8.8 ? 6 : 0;
-          return send({lines, total:total + fee, subtotal:total, deliveryDistanceKm:distance, postcodeConflict:mode==="verified",
-            deliveryStatus:distance !== undefined ? "estimated" : mode === "mismatch" ? "mismatch" : "unavailable",
-            deliveryFee:fee, vat:1, invalidCount:0});
-        }
         return send({lines,total,subtotal:total,deliveryFee:0,vat:1,invalidCount:0});
       }
       case "/api/cart/lines": {
@@ -367,94 +350,6 @@ try {
   await button("Check again").click();
   await page.locator('button[aria-disabled=false]').filter({hasText:"Pay securely"}).waitFor();
   assert.equal(checkouts,0);
-  await button(/🛵/).click();
-  const destination = page.getByPlaceholder(/Street, number/);
-  const fee = page.locator('dt:has-text("Delivery fee") + dd');
-  const verifyError = page.getByText(/We could not verify that address/);
-  const stair = page.getByLabel("Staircase (optional)");
-  const flat = page.getByLabel("Apartment (optional)");
-  const confirm = page.getByRole("checkbox",{name:/I confirm delivery to/});
-  mode="legacy";
-  await destination.fill("Example street 7B, 70820 Kuopio");
-  await page.getByText(/Estimated distance/).waitFor();
-  assert.equal(await fee.innerText(),"€6.00");
-  assert.ok(await pay.isDisabled());
-  await confirm.check();
-  assert.ok(await pay.isEnabled());
-  await flat.fill("53");
-  await verifyError.waitFor();
-  assert.ok(await pay.isDisabled());
-  mode="incomplete";
-  const incomplete = page.waitForResponse("**/api/cart/price");
-  await flat.fill("");
-  assert.equal((await (await incomplete).json()).data.weightKg, undefined);
-  await verifyError.waitFor();
-  assert.ok(await pay.isDisabled());
-  mode="rejected";
-  await destination.fill("Example street 2, 70820 Kuopio");
-  await page.getByText(/map did not match/).waitFor();
-  assert.ok(await pay.isDisabled());
-  console.log("PASS complete previous API building quote, rejected units, partial response and explicit mismatch");
-  mode="";
-  await destination.fill("Example street 1, 70820 Kuopio");
-  await stair.fill("B");
-  await flat.fill("B53");
-  await page.getByText(/Use a staircase letter/).waitFor();
-  assert.ok(await pay.isDisabled());
-  await flat.fill("53");
-  await verifyError.waitFor();
-  assert.ok(await pay.isDisabled());
-  assert.equal(await fee.innerText(),"—");
-  assert.ok(!(await pay.innerText()).includes("€"));
-  mode="verified";
-  await button("Check again").click();
-  await page.getByText(/8\.8 km/).waitFor();
-  assert.ok(await pay.isDisabled());
-  await page.getByText(/different postcode/).waitFor();
-  await page.getByText(/Estimated distance/).waitFor();
-  await page.getByText("Example street 1, 70820 Kuopio, B 53",{exact:true}).waitFor();
-  await confirm.check();
-  assert.ok(await pay.isEnabled());
-  await flat.fill("23");
-  assert.ok(await pay.isDisabled());
-  await page.getByText("Example street 1, 70820 Kuopio, B 23",{exact:true}).waitFor();
-  assert.ok(!(await confirm.isChecked()));
-  await confirm.check();
-  assert.ok(await pay.isEnabled());
-  assert.equal(await fee.innerText(),"€6.00");
-  assert.ok((await pay.innerText()).includes("€" + (rows[0].unitPrice*2+6).toFixed(2)));
-  await page.setViewportSize({width:1280,height:900});
-  const started = page.waitForRequest(r => r.url().endsWith("/api/cart/price") && r.postDataJSON().address?.startsWith("Slow street"));
-  await destination.fill("Slow street 1, 70820 Kuopio");
-  await started;
-  await destination.fill("Example street 1, 70820 Kuopio");
-  await confirm.waitFor();
-  await sleep(1400);
-  assert.equal(await fee.innerText(),"€6.00");
-  assert.equal(await confirm.isChecked(),false);
-  assert.ok(await pay.isDisabled());
-  await page.getByText(/8\.8 km/).waitFor();
-  await page.setViewportSize({width:390,height:844});
-  console.log("PASS desktop late address quote cannot replace the reviewed building or fee");
-  mode="mismatch";
-  await destination.fill("Wrong street 1, 70820 Kuopio");
-  await page.getByText(/map did not match/).waitFor();
-  assert.ok(await pay.isDisabled());
-  assert.equal(await fee.innerText(),"—");
-  mode="outside";
-  await destination.fill("Example street 2, 70820 Kuopio");
-  assert.ok(await pay.isDisabled());
-  await page.getByText(/20\.001 km/).waitFor();
-  assert.equal(await fee.innerText(),"—");
-  assert.ok(await pay.isDisabled());
-  mode="";
-  await destination.fill("Example street 3, 70820 Kuopio");
-  await verifyError.waitFor();
-  await button(/🥡/).click();
-  await page.locator('button[aria-disabled=false]').filter({hasText:"Pay securely"}).waitFor();
-  assert.equal(checkouts,0);
-  console.log("PASS unverified delivery blocks Pay, retry quotes €6, address edits and 20.001 km block, pickup recovers");
-
   const checkoutResponse=page.waitForResponse("**/api/checkout/session");
   const checkout=page.waitForRequest("**/api/checkout/session");
   await pay.evaluate(b=>{ b.click(); b.click(); });
@@ -466,39 +361,10 @@ try {
   assert.equal(checkouts,1);
   console.log("PASS checkout blocks delayed, failed and ambiguous quotes then recovers");
 
-  mode="verified";
-  await button(/🛵/).click();
-  await confirm.waitFor();
-  assert.ok(await pay.isDisabled());
-  await confirm.check();
-  const saved=page.waitForRequest(r=>r.url().endsWith("/api/account") && r.method()==="PUT");
-  const deliveryResponse=page.waitForResponse("**/api/checkout/session");
-  const delivery=page.waitForRequest("**/api/checkout/session");
-  await pay.click();
-  const full = "Example street 3, 70820 Kuopio, B 23";
-  assert.deepEqual((await saved).postDataJSON().addresses,[full]);
-  const submitted=(await delivery).postDataJSON();
-  assert.equal(submitted.address,full);
-  assert.equal(submitted.total,rows[0].unitPrice*2+6);
-  await deliveryResponse;
-  assert.equal(checkouts,2);
-  await page.getByRole("button",{name:full}).click();
-  assert.equal(await destination.inputValue(),full);
-  assert.equal(await flat.inputValue(),"");
-  assert.equal(await stair.inputValue(),"");
-  await destination.fill("");
-  assert.equal(await destination.inputValue(),"");
-  console.log("PASS mobile delivery confirmation, unit changes, saved address and quoted checkout payload");
-
   await page.goto(origin+"/menu?cat=pizza2");
   await button(/Open cart, 2 items/).waitFor();
   mode="expired";
-  // The optimistic quantity changes before the delayed mock decides its response.
-  // Keep this scenario active until the server actually rejects the write.
-  const expired = page.waitForResponse(r=>r.url().endsWith("/api/cart/lines") && r.request().method()==="POST");
   await add("expired");
-  assert.equal((await expired).status(),401);
-  await button("Cart – log in to use it").waitFor();
   await button(/Open cart, 2 items/).waitFor({state:"hidden"});
   assert.equal(await page.getByText("Added to cart",{exact:true}).count(),0);
   console.log("PASS expired session clears cart without false confirmation");

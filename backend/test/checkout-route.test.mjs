@@ -17,15 +17,11 @@ replace('../src/auth.ts',{
  requireCustomer:(req,res,next)=>{req.customer=body.customer;next()},ensureCsrfCookie:()=>{},staffById:async()=>({id:"fixture-staff",role:"manager",active:true}),
 });
 replace('../src/security.ts',{csrfMatches:()=>true});
-let deliverySettings;
-replace('../src/supabase-menu.ts', {
-  listCategories: async () => [],
-  listItems: async () => [{ id:"pizza", cat:"fixture", name:"Test", prices:[{label:"Med",value:10}] }],
-});
-replace('../src/logic.ts',{loadSettings:async()=>deliverySettings ?? ({offers:[{id:'public',active:true},{id:'coded',active:true,code:'SECRET'},{id:'draft',active:false}]})});
+replace('../src/logic.ts',{loadSettings:async()=>({offers:[{id:'public',active:true},{id:'coded',active:true,code:'SECRET'},{id:'draft',active:false}]})});
 replace('../src/supabase-orders.ts',{getOrder:async(id)=>id===order?.id?{...order}:null});
+replace('../src/supabase-menu.ts',{listCategories:async()=>[]});
 replace('../src/supabase.ts',{db:{
- from:table=>{if(table==='categories') return { select:()=>({limit:async()=>({data:[],error:null})}) };assert.equal(table,'orders');const q={select:()=>q,eq:()=>q,maybeSingle:async()=>({data:deliverySettings ? null : {id:order.id,checkout_request_hash:hash},error:null})};return q;},
+ from:table=>{if(table==='categories') return { select:()=>({limit:async()=>({data:[],error:null})}) };assert.equal(table,'orders');const q={select:()=>q,eq:()=>q,maybeSingle:async()=>({data:{id:order.id,checkout_request_hash:hash},error:null})};return q;},
  rpc:async(name)=>{assert.equal(name,'process_stripe_checkout_event');if(payment==='paid') order.paymentStatus='paid';return {data:{received:true,paidSaved:payment==='paid'},error:null};}
 }});
 const stripeId=require.resolve('stripe');require('stripe');
@@ -182,136 +178,4 @@ test("a new quote cannot reopen an unpaid checkout at a different amount",async(
     body:JSON.stringify(body)});
   assert.equal(response.status,400);
   assert.equal((await response.json()).error,"payment.priceChanged");
-});
-
-test("delivery quote and new checkout share verified driving tiers, limits and discounts", async t => {
-  const { DEFAULT_SETTINGS } = require("../src/lib/hours.ts");
-  const { validateOrder } = require("../src/logic.ts");
-  const previous = process.env;
-  process.env = {...previous, DELIVERY_DISTANCE_API_KEY:"fixture"};
-  t.after(() => {
-    deliverySettings = undefined;
-    process.env = previous;
-  });
-  deliverySettings = {
-    ...DEFAULT_SETTINGS, minOrder:0, offers:[], deliveryFee:0, radiusKm:6,
-    hours:Object.fromEntries(Array.from({length:7},(_,i)=>[i,{open:"00:00",close:"00:00"}])),
-    deliveryRules: [
-      {active:true,maxDistanceKm:6,fee:0}, {active:true,minDistanceKm:6.1,maxDistanceKm:8,fee:5},
-      {active:true,minDistanceKm:8.1,maxDistanceKm:10,fee:6}, {active:true,minDistanceKm:18.1,maxDistanceKm:20,fee:10},
-    ],
-  };
-  const http = globalThis.fetch;
-  let meters = 8800;
-  let number = "1";
-  const { clearDeliveryDistanceCacheForTests: reset } = require("../src/delivery.ts");
-  const api = t.mock.method(globalThis, "fetch", async url => {
-    if (url.hostname !== "maps.googleapis.com" || meters === null) throw new Error("route unavailable");
-    return Response.json({status:"OK",destination_addresses:["Testikatu "+number+", 70820 Kuopio, Finland"],
-      rows:[{elements:[{status:"OK",distance:{value:meters}}]}]});
-  });
-  const input = {type:"delivery", address:"Testikatu 1 B 53, 70 820 Kuopio",lines:body.lines};
-  const post = (path, data) => http(origin+path, {method:"POST",
-    headers:{"content-type":"application/json","x-quoted-total":"1"}, body:JSON.stringify(data)});
-  const blocked = async reason => {
-    const res = await post("/api/checkout/session", {...body,...input});
-    assert.equal(res.status,400);
-    assert.equal((await res.json()).error,reason);
-  };
-  const callsBefore = createCalls;
-  for (const [m,fee] of [[6000,0],[6001,5],[8800,6],[20000,10]]) {
-    meters = m;
-    reset();
-    const {data:q} = await (await post("/api/cart/price",input)).json();
-    const checked = await validateOrder(deliverySettings, input);
-    // Exercise the real Stripe request builder without a network call.
-    const { openCheckoutSession } = require("../src/checkout-session.ts");
-    const session = await openCheckoutSession({...checked, id:"KB-quote", customer:body.customer, createdAt:Date.now()},
-      "https://fixture.invalid", false, async params => params);
-    assert.equal(session.line_items[0].price_data.unit_amount,Math.round(q.total*100));
-    assert.equal(session.line_items[0].price_data.currency,"eur");
-    assert.equal(session.metadata.amount_eur,q.total.toFixed(2));
-    for (const result of [q,checked]) {
-      assert.equal(result.deliveryDistanceKm,m/1000);
-      assert.equal(result.deliveryFee,fee);
-      assert.equal(result.total,10+fee);
-    }
-  }
-  assert.equal(api.mock.calls.at(-1).arguments[0].searchParams.get("destinations"),"Testikatu 1, 70820 Kuopio, Finland");
-  number = "9";
-  reset();
-  const mismatch = await (await post("/api/cart/price", input)).json();
-  assert.equal(mismatch.data.deliveryStatus, "mismatch");
-  assert.equal(mismatch.data.deliveryDistanceKm, undefined);
-  await blocked("order.deliveryUnverified");
-  number = "1";
-  // Simulate a concurrent reservation that already bound the same €10 session.
-  // Inspect the actual order payload at the database boundary, before the retry.
-  reset();
-  meters = 6000;
-  const { db } = require("../src/supabase.ts");
-  const reserve = t.mock.method(db, "rpc", async () => {
-    order = {id:"KB-fixture", total:10, checkoutSessionId:"cs_original", paymentStatus:"pending", createdAt:Date.now()};
-    status = "open";
-    payment = "unpaid";
-    return {data:{id:order.id, reused:true}, error:null};
-  });
-  const accepted = await post("/api/checkout/session", {...body,...input,note:"Call on arrival"});
-  assert.equal(accepted.status,200);
-  assert.equal((await accepted.json()).data.sessionId,"cs_original");
-  const [rpc, payload] = reserve.mock.calls[0].arguments;
-  assert.equal(rpc,"create_checkout_order");
-  assert.equal(payload.p_order.address,input.address);
-  assert.equal(payload.p_order.note,"Call on arrival");
-  assert.equal(payload.p_order.delivery_fee,0);
-  assert.equal(payload.p_order.total,10);
-  assert.equal(api.mock.calls.at(-1).arguments[0].searchParams.get("destinations"),"Testikatu 1, 70820 Kuopio, Finland");
-  reset();
-  meters = 20001;
-  await blocked("order.deliveryRadius");
-  reset();
-  meters = 8800;
-  await blocked("payment.priceChanged");
-  deliverySettings.offers = [{id:"free",type:"freeDelivery",scope:{deliveryOnly:true,maxDistanceKm:9},
-    titleEn:"Free",titleFi:"Maksuton",active:true,priority:1}];
-  assert.equal((await validateOrder(deliverySettings,input)).deliveryFee,0);
-  reset();
-  meters = 9001;
-  assert.equal((await validateOrder(deliverySettings,input)).deliveryFee,6);
-  reset();
-  meters = null;
-  await blocked("order.deliveryUnverified");
-  const count = api.mock.callCount();
-  const pickup = await validateOrder(deliverySettings, body);
-  assert.equal(pickup.total,10);
-  assert.equal(api.mock.callCount(),count);
-  assert.equal(reserve.mock.callCount(),1);
-  assert.equal(createCalls,callsBefore);
-});
-
-test("multiple exact locations must agree on price, discount and coverage before checkout", async t => {
-  const { DEFAULT_SETTINGS } = require("../src/lib/hours.ts");
-  const { validateOrder } = require("../src/logic.ts");
-  const { clearDeliveryDistanceCacheForTests: reset } = require("../src/delivery.ts");
-  const settings = {
-    ...DEFAULT_SETTINGS, minOrder:0, offers:[], deliveryFee:0, radiusKm:6,
-    hours:Object.fromEntries(Array.from({length:7},(_,i)=>[i,{open:"00:00",close:"00:00"}])),
-    deliveryRules:[{active:true,maxDistanceKm:6,fee:0},{active:true,minDistanceKm:6.1,maxDistanceKm:8,fee:5}],
-  };
-  const input = {type:"delivery",address:"Esimerkkitie 1, 70820 Kuopio, B 53",lines:body.lines};
-  const site = lat => ({lat,lon:"27.6451",category:"building",
-    address:{country_code:"fi",city:"Kuopio",postcode:"70820",road:"Esimerkkitie",house_number:"1"}});
-  let places = [site("62.88"),site("62.879")];
-  t.mock.method(globalThis,"fetch",async () => Response.json(places));
-  reset();
-  assert.equal((await validateOrder(settings,input)).deliveryFee,0);
-  settings.offers=[{id:"free",type:"freeDelivery",scope:{deliveryOnly:true,maxDistanceKm:5.75},
-    titleEn:"Free",titleFi:"Maksuton",active:true,priority:1}];
-  await assert.rejects(validateOrder(settings,input),/order.deliveryUnverified/);
-  settings.offers=[];
-  for (const lat of ["62.89","62.91"]) {
-    reset();
-    places=[site("62.88"),site(lat)];
-    await assert.rejects(validateOrder(settings,input),/order.deliveryUnverified/);
-  }
 });
