@@ -59,11 +59,12 @@ async function totalsFor(
   type: "pickup" | "delivery",
   lang: Lang,
   code?: string,
-  address?: string
+  address?: string,
+  freshRoute = false
 ) {
   const subtotal = Math.round(priced.reduce((a, l) => a + l.qty * l.unitPrice, 0) * 100) / 100;
   const weightKg = cartWeightKg(items, priced);
-  const route = type === "delivery" && s.deliveryEnabled !== false ? await resolveDeliveryRoute(address) : undefined;
+  const route = type === "delivery" && s.deliveryEnabled !== false ? await resolveDeliveryRoute(address, freshRoute) : undefined;
   const deliveryDistanceKm = route?.km;
   const disc = computeDiscount(s, priced, subtotal, lang, code, { type, distanceKm: deliveryDistanceKm, weightKg }, items);
   let deliveryFee = type === "delivery" ? deliveryFeeFor(s, deliveryDistanceKm, weightKg) : 0;
@@ -149,7 +150,7 @@ export async function priceCart(
       unitPrice: expectedUnitPrice(s, items, l),
     };
   });
-  const totals = await totalsFor(s, items, repriced, type, lang, code, address);
+  const totals = await totalsFor(s, items, repriced, type, lang, code, address, true);
   return {
     lines: repriced.map((line) => line.pizza ? { ...line, options: [] } : line),
     ...totals,

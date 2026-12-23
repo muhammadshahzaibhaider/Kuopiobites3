@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
 import type { CartLine, DeliveryRule, MenuItem, Settings } from "./lib/types";
 
-const ORIGIN = "Jalkasenkatu 7, 70820 Kuopio, Finland";
 export type DeliveryRoute =
   | { status: "verified"; km: number }
   | { status: "address" | "mismatch" | "unavailable"; km?: never };
@@ -28,60 +27,124 @@ export function deliveryBuilding(address?: string): string | undefined {
   return street + " " + number + ", " + postcode.replace(" ", "") + " Kuopio, Finland";
 }
 
-// Compare complete labels conservatively. A street, postal district or nearby
-// house returned for a successful route is insufficient for a delivery quote.
-function sameLabel(actual: string, expected: string): boolean {
-  const normalize = (label: string) => label.normalize("NFC").toLowerCase()
-    .replace(/[–—]/g, "-").replace(/[\s,]+/g, " ").trim().replace(/ suomi$/, " finland");
-  return normalize(actual) === normalize(expected);
+// Only server configuration supplies upstream URLs. Use private services or approved
+// HTTPS providers, never fall back to a public demo, a different mode or a guess.
+const shop = [27.6451, 62.83957] as const; // Jalkasenkatu 7, longitude first
+type Point = readonly [number, number];
+const quotes = new Map<string, { expires: number; km: number }>();
+
+function endpoint(name: string): URL {
+  const base = new URL(process.env[name]?.trim() || "");
+  const privateHttp = base.protocol === "http:" && /^[a-z0-9-]+$/i.test(base.hostname);
+  if ((!privateHttp && base.protocol !== "https:") || base.username || base.password || base.search || base.hash ||
+      ["router.project-osrm.org", "routing.openstreetmap.de", "nominatim.openstreetmap.org"].includes(base.hostname.replace(/\.$/, "")))
+    throw new Error("Invalid delivery service configuration");
+  if (!base.pathname.endsWith("/")) base.pathname += "/";
+  return base;
 }
 
-export async function resolveDeliveryRoute(address?: string): Promise<DeliveryRoute> {
-  const building = deliveryBuilding(address);
-  if (!building) return { status: "address" };
-  const key = process.env.DELIVERY_DISTANCE_API_KEY?.trim();
-  if (!key) return unavailable;
-  const cacheKey = createHash("sha256").update(building.toLowerCase()).digest("hex");
-  const pending = pendingRoutes.get(cacheKey);
-  if (pending) return pending;
-  if (pendingRoutes.size >= 500) return unavailable;
-  const lookup = googleDrivingKm(building, key);
-  pendingRoutes.set(cacheKey, lookup);
-  try {
-    return await lookup;
-  } finally {
-    pendingRoutes.delete(cacheKey);
+async function request(url: URL, token?: string): Promise<unknown> {
+  const headers: Record<string, string> = { Accept: "application/json", "User-Agent": "KuopioBites/1.0 (delivery)" };
+  if (token) headers.Authorization = "Bearer " + token;
+  for (let attempt = 0; ; attempt++) {
+    const response = await fetch(url, { headers, redirect: "error", signal: AbortSignal.timeout(2200), cache: "no-store" });
+    if (response.ok) return response.json();
+    await response.body?.cancel();
+    if (attempt || ![502, 503, 504].includes(response.status) || response.headers.has("retry-after"))
+      throw new Error("Delivery service unavailable");
+    await new Promise(resolve => setTimeout(resolve, 150));
   }
 }
 
-async function googleDrivingKm(address: string, key: string): Promise<DeliveryRoute> {
+// Local coordinate sanity checks only. Never use these metres for pricing.
+function separation(a: Point, b: Point): number {
+  return Math.hypot((a[0] - b[0]) * 51000, (a[1] - b[1]) * 111200);
+}
+function validPoint(p: unknown): p is Point {
+  return Array.isArray(p) && p.length === 2 && p.every(Number.isFinite) &&
+    p[0] >= 27.1 && p[0] <= 28.2 && p[1] >= 62.6 && p[1] <= 63.1;
+}
+
+type Place = { lat?: string; lon?: string; category?: string; type?: string; osm_type?: string; address?: {
+  house_number?: string; road?: string; postcode?: string; city?: string; town?: string; country_code?: string;
+} };
+function matchBuilding(results: unknown, building: string): Point | undefined {
+  if (!Array.isArray(results) || results.length > 5) throw new Error("Invalid geocoder response");
+  const normalize = (s: string) => s.normalize("NFC").replace(/[–—]/g, "-").toLowerCase();
+  const points: {point: Point; rank: number}[] = [];
+  for (const place of results as Place[]) {
+    const a = place?.address;
+    if (!a?.house_number || !a.road || a.country_code !== "fi" || (a.city ?? a.town) !== "Kuopio") continue;
+    const label = a.road + " " + a.house_number + ", " + a.postcode + " Kuopio, Finland";
+    if (normalize(label) !== normalize(building)) continue;
+    const point: Point = [Number(place.lon), Number(place.lat)];
+    if (!validPoint(point)) return;
+    // A store, fuel pump or bench on a campus can share its postal address.
+    // Prefer a mapped building or house number, then the site over an incidental POI.
+    const rank = place.category === "building" ? 3 :
+      place.category === "place" && place.type === "house" ? 2 :
+      place.osm_type === "way" || place.osm_type === "relation" ? 1 : 0;
+    points.push({ point, rank });
+  }
+  const rank = Math.max(...points.map(p => p.rank));
+  const matches = points.filter(p => p.rank === rank);
+  const first = matches[0]?.point;
+  if (!first || matches.some(a => matches.some(b => separation(a.point, b.point) > 100))) return;
+  return first;
+}
+
+async function drivingRoute(building: string, geo: URL, car: URL): Promise<DeliveryRoute> {
+  const search = new URL("search", geo);
+  search.search = new URLSearchParams({ q: building, countrycodes: "fi", format: "jsonv2", addressdetails: "1", limit: "5" }).toString();
+  const point = matchBuilding(await request(search, process.env.DELIVERY_GEOCODER_TOKEN), building);
+  if (!point) return { status: "mismatch" };
+
+  const url = new URL("route/v1/driving/" + shop.join(",") + ";" + point.join(","), car);
+  url.search = "overview=false&steps=false&alternatives=false&radiuses=50;100";
+  const data = await request(url, process.env.DELIVERY_OSRM_TOKEN) as {
+    code?: string; routes?: { distance?: number }[]; waypoints?: { distance?: number; location?: Point }[];
+  };
+  const meters = data?.routes?.[0]?.distance;
+  const stops = data?.waypoints;
+  if (data?.code !== "Ok" || !Array.isArray(data.routes) || data.routes.length !== 1 ||
+      typeof meters !== "number" || !Number.isFinite(meters) || meters < 0 ||
+      !Array.isArray(stops) || stops.length !== 2) return unavailable;
+  for (const [index, expected] of [shop, point].entries()) {
+    const stop = stops[index];
+    const limit = index === 0 ? 50 : 100;
+    if (!validPoint(stop?.location) || typeof stop.distance !== "number" || !Number.isFinite(stop.distance) ||
+        stop.distance < 0 || stop.distance > limit || separation(expected, stop.location) > limit + 2) return unavailable;
+  }
+  if (meters + 5 < 0.97 * separation(stops[0].location!, stops[1].location!) ||
+      (meters === 0 && separation(shop, point) > 30)) return unavailable;
+  return { status: "verified", km: meters / 1000 };
+}
+
+export async function resolveDeliveryRoute(address?: string, fresh = false): Promise<DeliveryRoute> {
+  const building = deliveryBuilding(address);
+  if (!building) return { status: "address" };
   try {
-    const url = new URL("https://maps.googleapis.com/maps/api/distancematrix/json");
-    url.searchParams.set("origins", ORIGIN);
-    url.searchParams.set("destinations", address);
-    url.searchParams.set("mode", "driving");
-    url.searchParams.set("units", "metric");
-    url.searchParams.set("language", "en");
-    url.searchParams.set("region", "fi");
-    url.searchParams.set("key", key);
-    const response = await fetch(url, { signal: AbortSignal.timeout(3500), cache: "no-store", redirect: "error" });
-    if (!response.ok) return unavailable;
-    const json = await response.json() as {
-      status?: string;
-      origin_addresses?: string[];
-      destination_addresses?: string[];
-      rows?: Array<{ elements?: Array<{ status?: string; distance?: { value?: number } }> }>;
-    };
-    const elements = json.rows?.[0]?.elements;
-    const meters = elements?.[0]?.distance?.value;
-    if (json.status !== "OK" || !Array.isArray(json.rows) || json.rows.length !== 1 ||
-        !Array.isArray(elements) || elements.length !== 1 || elements[0].status !== "OK" ||
-        ![json.origin_addresses, json.destination_addresses].every(addresses =>
-          Array.isArray(addresses) && addresses.length === 1 && typeof addresses[0] === "string" && addresses[0].trim()) ||
-        typeof meters !== "number" || !Number.isSafeInteger(meters) || meters < 0) return unavailable;
-    if (!sameLabel(json.origin_addresses![0], ORIGIN)) return unavailable;
-    if (!sameLabel(json.destination_addresses![0], address)) return { status: "mismatch" };
-    return { status: "verified", km: meters / 1000 };
+    const geo = endpoint("DELIVERY_GEOCODER_URL");
+    const car = endpoint("DELIVERY_OSRM_URL");
+    const key = createHash("sha256").update(JSON.stringify([geo.href, car.href, building.toLowerCase()])).digest("hex");
+    const pending = pendingRoutes.get(key);
+    if (pending) return pending;
+    const cached = quotes.get(key);
+    if (!fresh && cached && cached.expires > Date.now()) return { status: "verified", km: cached.km };
+    quotes.delete(key);
+    if (pendingRoutes.size >= 32) return unavailable;
+    const lookup = drivingRoute(building, geo, car).catch(() => unavailable);
+    pendingRoutes.set(key, lookup);
+    try {
+      const result = await lookup;
+      if (result.status === "verified") {
+        if (quotes.size >= 500) quotes.delete(quotes.keys().next().value!);
+        quotes.set(key, { km: result.km, expires: Date.now() + 120_000 });
+      }
+      return result;
+    } finally {
+      pendingRoutes.delete(key);
+    }
   } catch {
     return unavailable;
   }
@@ -111,7 +174,7 @@ export function deliveryFeeFor(settings: Settings, distanceKm: number | undefine
   // Admin bands such as 0–6.0 and 6.1–8.0 meet just above 6,000 m.
   // Bridge only that one-tenth gap, preserving explicit matches, weights and intentional gaps.
   if (distanceKm !== undefined) {
-    const next = Math.ceil(Math.round(distanceKm * 1000) / 100);
+    const next = Math.ceil(distanceKm * 10);
     const lower = (next - 1) / 10;
     const upper = next / 10;
     if (distanceKm > lower && distanceKm < upper && settings.deliveryRules.some(rule =>

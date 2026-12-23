@@ -187,11 +187,11 @@ test("a new quote cannot reopen an unpaid checkout at a different amount",async(
 test("delivery quote and new checkout share verified driving tiers, limits and discounts", async t => {
   const { DEFAULT_SETTINGS } = require("../src/lib/hours.ts");
   const { validateOrder } = require("../src/logic.ts");
-  const previous = process.env.DELIVERY_DISTANCE_API_KEY;
+  const previous = process.env;
+  process.env = {...previous, DELIVERY_GEOCODER_URL:"https://geo.invalid"};
   t.after(() => {
     deliverySettings = undefined;
-    if (previous === undefined) delete process.env.DELIVERY_DISTANCE_API_KEY;
-    else process.env.DELIVERY_DISTANCE_API_KEY = previous;
+    process.env = previous;
   });
   deliverySettings = {
     ...DEFAULT_SETTINGS, minOrder:0, offers:[], deliveryFee:0, radiusKm:6,
@@ -203,11 +203,13 @@ test("delivery quote and new checkout share verified driving tiers, limits and d
   };
   const http = globalThis.fetch;
   let meters = 8800;
-  let destination = "Testikatu 1, 70820 Kuopio, Finland";
-  const google = t.mock.method(globalThis, "fetch", async url => {
-    if (url.hostname !== "maps.googleapis.com" || meters === null) throw new Error("route unavailable");
-    return Response.json({status:"OK",origin_addresses:[url.searchParams.get("origins")],destination_addresses:[destination],
-      rows:[{elements:[{status:"OK",distance:{value:meters}}]}]});
+  let number = "1";
+  const api = t.mock.method(globalThis, "fetch", async url => {
+    if (url.hostname === "geo.invalid") return Response.json([{lat:"62.87",lon:"27.65",
+      address:{road:"Testikatu",house_number:number,postcode:"70820",city:"Kuopio",country_code:"fi"}}]);
+    if (url.hostname !== "car.invalid" || meters === null) throw new Error("route unavailable");
+    return Response.json({code:"Ok",routes:[{distance:meters}],
+      waypoints:[{distance:0,location:[27.6451,62.83957]},{distance:0,location:[27.65,62.87]}]});
   });
   const input = {type:"delivery", address:"Testikatu 1 B 53, 70 820 Kuopio",lines:body.lines};
   const post = (path, data) => http(origin+path, {method:"POST",
@@ -218,27 +220,36 @@ test("delivery quote and new checkout share verified driving tiers, limits and d
     assert.equal((await res.json()).error,reason);
   };
   const callsBefore = createCalls;
-  delete process.env.DELIVERY_DISTANCE_API_KEY;
+  delete process.env.DELIVERY_OSRM_URL;
   await blocked("order.deliveryUnverified");
-  assert.equal(google.mock.callCount(),0);
-  process.env.DELIVERY_DISTANCE_API_KEY = "fixture";
+  assert.equal(api.mock.callCount(),0);
+
   for (const [m,fee] of [[6000,0],[6001,5],[8800,6],[20000,10]]) {
     meters = m;
+    process.env.DELIVERY_OSRM_URL = "https://car.invalid/" + m;
     const {data:q} = await (await post("/api/cart/price",input)).json();
     const checked = await validateOrder(deliverySettings, input);
+    // Exercise the real Stripe request builder without a network call.
+    const { openCheckoutSession } = require("../src/checkout-session.ts");
+    const session = await openCheckoutSession({...checked, id:"KB-quote", customer:body.customer, createdAt:Date.now()},
+      "https://fixture.invalid", false, async params => params);
+    assert.equal(session.line_items[0].price_data.unit_amount,Math.round(q.total*100));
+    assert.equal(session.line_items[0].price_data.currency,"eur");
+    assert.equal(session.metadata.amount_eur,q.total.toFixed(2));
     for (const result of [q,checked]) {
       assert.equal(result.deliveryDistanceKm,m/1000);
       assert.equal(result.deliveryFee,fee);
       assert.equal(result.total,10+fee);
     }
   }
-  assert.equal(google.mock.calls.at(-1).arguments[0].searchParams.get("destinations"), destination);
-  destination = "Testikatu 9, 70820 Kuopio, Finland";
+  assert.equal(api.mock.calls.at(-2).arguments[0].searchParams.get("q"),"Testikatu 1, 70820 Kuopio, Finland");
+  number = "9";
+  process.env.DELIVERY_OSRM_URL = "https://car.invalid/";
   const mismatch = await (await post("/api/cart/price", input)).json();
   assert.equal(mismatch.data.deliveryStatus, "mismatch");
   assert.equal(mismatch.data.deliveryDistanceKm, undefined);
   await blocked("order.deliveryUnverified");
-  destination = "Testikatu 1, 70820 Kuopio, Finland";
+  number = "1";
   // Simulate a concurrent reservation that already bound the same €10 session.
   // Inspect the actual order payload at the database boundary, before the retry.
   meters = 6000;
@@ -258,7 +269,7 @@ test("delivery quote and new checkout share verified driving tiers, limits and d
   assert.equal(payload.p_order.note,"Call on arrival");
   assert.equal(payload.p_order.delivery_fee,0);
   assert.equal(payload.p_order.total,10);
-  assert.equal(google.mock.calls.at(-1).arguments[0].searchParams.get("destinations"),destination);
+  assert.equal(api.mock.calls.at(-2).arguments[0].searchParams.get("q"),"Testikatu 1, 70820 Kuopio, Finland");
   meters = 20001;
   await blocked("order.deliveryRadius");
   meters = 8800;
@@ -273,10 +284,10 @@ test("delivery quote and new checkout share verified driving tiers, limits and d
   deliverySettings.radiusKm = 0;
   deliverySettings.deliveryRules = [];
   await blocked("order.deliveryUnverified");
-  const count = google.mock.callCount();
+  const count = api.mock.callCount();
   const pickup = await validateOrder(deliverySettings, body);
   assert.equal(pickup.total,10);
-  assert.equal(google.mock.callCount(),count);
+  assert.equal(api.mock.callCount(),count);
   assert.equal(reserve.mock.callCount(),1);
   assert.equal(createCalls,callsBefore);
 });

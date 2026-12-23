@@ -73,6 +73,10 @@ try {
         const lines = req.postDataJSON().lines.map(line => line.pizza?.builder ? { ...line, unitPrice:14 } : line);
         const total = lines.reduce((s,l)=>s+l.unitPrice*l.qty,0);
         if (req.postDataJSON().type === "delivery") {
+          if (req.postDataJSON().address?.startsWith("Slow street")) {
+            await sleep(1300);
+            return send({lines, total, subtotal:total, deliveryDistanceKm:4, deliveryStatus:"verified", deliveryFee:0, vat:1, invalidCount:0});
+          }
           const distance = mode === "outside" ? 20.001 : mode === "verified" ? 8.8 : undefined;
           const fee = distance === 8.8 ? 6 : 0;
           return send({lines, total:total + fee, subtotal:total, deliveryDistanceKm:distance,
@@ -390,6 +394,19 @@ try {
   assert.ok(await pay.isEnabled());
   assert.equal(await fee.innerText(),"€6.00");
   assert.ok((await pay.innerText()).includes("€" + (rows[0].unitPrice*2+6).toFixed(2)));
+  await page.setViewportSize({width:1280,height:900});
+  const started = page.waitForRequest(r => r.url().endsWith("/api/cart/price") && r.postDataJSON().address?.startsWith("Slow street"));
+  await destination.fill("Slow street 1, 70820 Kuopio");
+  await started;
+  await destination.fill("Example street 1, 70820 Kuopio");
+  await confirm.waitFor();
+  await sleep(1400);
+  assert.equal(await fee.innerText(),"€6.00");
+  assert.equal(await confirm.isChecked(),false);
+  assert.ok(await pay.isDisabled());
+  await page.getByText(/8\.8 km/).waitFor();
+  await page.setViewportSize({width:390,height:844});
+  console.log("PASS desktop late address quote cannot replace the reviewed building or fee");
   mode="mismatch";
   await destination.fill("Wrong street 1, 70820 Kuopio");
   await page.getByText(/route did not match/).waitFor();

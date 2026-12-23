@@ -1,50 +1,53 @@
-# Delivery routing · decision and change record
+# Delivery routing and address verification
 
-On 20 December 2026 the Owner approved isolated Option A+ implementation and testing, including optional staircase and apartment fields alongside the existing address box. This change reuses parts of closed PR #78. No release, service purchase, production changes or changes to configured prices were approved.
+## Decision and scope
 
-## Why this change is needed
+20 Dec 2026 — Owner chose the existing address box plus optional staircase and apartment fields.
+23 Dec 2026 — Owner authorized isolated OSRM implementation and tests on draft #80.
+No release, new service, purchase, production configuration, schema or data changes authorized.
 
-At `baf3164`, a configured Google Distance Matrix request already specified driving. Without a key the server geocoded through OpenStreetMap and multiplied straight-line kilometres by 1.3. Both paths rounded before pricing. A 6,001 m drive could be free and 20,001 m could pass coverage. The effective Render key and the historical customer route remain unconfirmed.
+The deployed backend at `baf3164` uses a straight-line estimate multiplied by 1.3 when no Google key is configured. It rounds to tenths before pricing. This draft replaces both that estimate and the earlier draft's Google integration. A missing service blocks new delivery payments. **Do not release unconfigured.**
 
-## Behaviour to review
+## Configuration contract
 
-- Only the backend asks Google for a drive from Jalkasenkatu 7 to one delivery address. Use the street and house number with a 70xxx postcode in Kuopio. Accept spaces in the postcode. Preserve house letters and ranges. For example, both `Testikatu 7 B53, 70100 Kuopio` and `Testikatu 7, 70100 Kuopio, B 53` route to `Testikatu 7, 70100 Kuopio, Finland`. Keep the complete customer entry on the order and use the existing note for instructions.
-- The form accepts saved addresses and inline units. Leave the optional fields empty for an address with a unit already included. Conflicting details, unknown localities, ambiguous house letters and unsupported formats require correction. The customer confirms the full address. Editing it invalidates the quote. A new address longer than 160 characters or beyond six saved entries is order-only. The order limit stays 200 characters.
-- Require complete normalized address labels for both endpoints. A different spelling, postal locality or Google label format can reject a valid building. Check actual Finnish addresses before release. A route cannot verify an apartment or guarantee the same route as a particular Maps app search.
-- Compare precise distances against the existing admin rules and offer limits. A gap from 6.0 to 6.1 means the higher band starts one metre after 6.0 when both rules apply to the weight and there is no explicit match. The same logic applies to the other consecutive tenths. Coverage still uses the larger of the configured radius and the farthest active priced zone.
-- The cart API retains numeric provisional totals for compatibility. Updated checkout hides delivery totals and blocks Pay until a valid, in-range route is available. Older tabs may show provisional amounts. New checkout independently validates the route and total. Already-created payment attempts retain their original retry and reconciliation rules.
-- Only simultaneous requests for the same address share a lookup. Completed results and failures expire immediately. Sequential quotes and checkout can increase billable requests compared with the old ten-minute cache. Check API quota, cost alerts and customer address disclosures before release. Do not log addresses, request URLs or keys.
-- No changes to schema, payment provider, dependencies, admin settings or existing orders.
+- Set server-only `DELIVERY_GEOCODER_URL` to an approved Nominatim-compatible base URL. The server appends `search` and requests jsonv2 with address details. Use `DELIVERY_OSRM_URL` for an approved OSRM car service base URL. The server appends `route/v1/driving/{origin};{destination}`. Use HTTPS, or a single-label private service hostname over the internal network. Optional separate Bearer credentials are `DELIVERY_GEOCODER_TOKEN` and `DELIVERY_OSRM_TOKEN`. No credentials in URLs. Never use public demonstration endpoints.
+- Verify the provider actually runs a car graph. The URL alone does not establish which profile was used to build the data. Confirm car restrictions, map freshness, Finland coverage and service limits. Confirm the dispatch entrance at Jalkasenkatu 7 with the restaurant. The existing point (62.83957, 27.64510) is about 13 m from the mapped building centre. Accept road snaps within 50 m of the shop and 100 m of the destination. Check entrances and access roads on a preview.
+- Review processing region, retention, logging, subprocessors and commercial terms. Geocoding receives the building. Routing receives coordinates. Disable request URL logging upstream. Do not send apartment numbers, phone numbers, delivery notes or customer identities. Retain OpenStreetMap attribution and check the selected provider's attribution requirements.
+- Allow 2.2 seconds per external request. Retry 502/503/504 once after 150 ms unless Retry-After is set. No automatic retries on 429, timeout or malformed data. Share an in-flight lookup per building, cap concurrency at 32 per process and reuse successful quotes for two minutes (500 hashed keys, no saved address or unit). New checkout bypasses completed cache entries. A failed refresh discards the old result. Check latency and load before release.
 
-## Local evidence
+## Critical paths
 
-Node 24, disposable local PostgreSQL 17 and simulated Google, Stripe and browser API responses. Never run database reset tests against a shared database.
+- The current checkout accepts 70xxx Kuopio addresses, spaced postcodes, house suffixes and ranges. Example: `Testikatu 7 B53, 70100 Kuopio` and `Testikatu 7, 70100 Kuopio, B 53` use the same building. A house such as 7B remains distinct. Put instructions in the note. Conflicting unit entries, unsupported formats, missing house numbers or inconsistent map labels require correction. Confirm the complete address after changes. An address longer than 160 characters or beyond six saved entries remains order-only. The order limit is 200.
+- The address is stored using the existing order field. Existing account, order details, tracking, kitchen alerts and receipt readers continue using that string. No apartment directory or automatic verification of the individual flat is implied.
+- POST /api/cart/price keeps line-level validation. Its numeric totals are provisional until a verified route is within coverage. Checkout hides provisional fees, VAT and totals. Previously opened clients may still show provisional amounts. POST /api/checkout/session checks the server route, configured offers, weight, coverage, subtotal, discounts and reviewed total before creating a new order. Already reserved attempts keep their original recovery rules. Pickup skips routing.
+- Price by the unrounded road distance. An explicit matching rule has priority. Bridge a single tenth between otherwise applicable active weight and distance rules. Example: 6,000 m remains free and 6,000.1 m enters the next band if that band starts at 6.1. Intentional wider gaps retain the configured flat fee. Coverage still uses the larger of radius and highest active price band.
+- No dependency, provider payment code, database, authorization, admin pricing or deployment changes.
+
+## Local regression evidence
+
+Node 24, PostgreSQL 17 disposable local database, mocked Stripe and browser API responses. No production orders. Never enable reset on a shared database.
 
 | Directory | Command | Result |
 | --- | --- | --- |
-| backend | `ALLOW_TEST_DATABASE_RESET=1 TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:55488/kuopio_test npm test` | 240 passed, 0 failed, 0 skipped |
-| backend | `npx tsc --noEmit` | Exit 0 |
-| frontend | `npm run build && npm run typecheck` | 19/19 pages, exit 0 |
-| frontend | `node --experimental-strip-types --test src/admin/*.test.mjs src/lib/*.test.mjs` | 55 passed, 0 failed |
+| backend | `ALLOW_TEST_DATABASE_RESET=1 TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:55488/kuopio_test npm test` | 243 passed, 0 failed, 0 skipped |
+| backend | `npx tsc --noEmit` | exit 0 |
+| frontend | `node --experimental-strip-types --test src/admin/*.test.mjs src/lib/*.test.mjs` | 55 passed |
 | frontend | `npx playwright test scripts/catalogue.spec.mjs --workers=1` | 3 passed |
+| frontend | `npm run build` and `npm run typecheck` | 19 pages, 347 EN/FI keys, exit 0 |
 
-Run the browser regressions from frontend with Playwright Chromium. Use the PR checks for the final result of the checkout suite.
+In frontend with a working Chromium executable, all six suites exited 0:
 
 ```sh
+export PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH=/tmp/chromium
 for suite in test-cart-summary test-order-workflows test-notify-browser test-website-notice test-order-feedback test-preorder-cutoff
 do
   node --experimental-strip-types scripts/$suite.mjs || exit 1
 done
 ```
 
-The routing suite exercised seven offsets at each of seven boundaries, invalid inputs, key absence, rejected routes, malformed responses, timeout and retry. Checkout tests covered changed totals, a free delivery offer and pickup. A €10 basket at 8,800 m produced a €6 standard fee and €16 total. No walking or cycling request is made.
+## Release gates and rollback
 
-## Release blockers and rollback
-
-**Not executed** — hosted preview, live Google routing, hosted Stripe test mode and independent review. Neither package defines a lint script. The backend uses TypeScript checking and has no separate production build script.
-
-1. Privately verify the existing Google project permits Distance Matrix and the Render API has a restricted backend-only DELIVERY_DISTANCE_API_KEY including any linked groups. Never paste the key. If missing, stop and request separate configuration approval.
-2. In an approved isolated preview with matching pricing, test a public destination in Google driving mode from the restaurant. Check the full origin and destination labels, then try a saved address, inline B53 and separate B and 23. Verify identical distance for the same building, one copy of the unit in the kitchen ticket and a fresh confirmation after edits. Compare raw route metres with the quote. Check the 8,800 m fixture without offers, 6,000/6,001 m and 20,000/20,001 m. Confirm standard fees of €6, €0/€5 and €10/blocked respectively.
-3. Simulate an outage in isolation. Delivery must block with a retry, pickup must remain available. Restore routing and complete a Stripe test-mode checkout. Match the displayed total to the test session and one paid order after the verified webhook. Check discounts, preorders and retries.
-4. Have a second reviewer inspect the diff and existing unpaid session recovery. Require green CI and explicit Owner approval outside ordering hours. Verify backend routing before serving the new frontend. Watch quote failures, Stripe totals and duplicate orders for 15 minutes.
-5. If a critical check fails after an approved release, restore the previous frontend and API releases together and revert this PR. No database rollback is needed. The previous estimator and rounding risks return. Recheck pickup and delivery and reconcile in-flight payments without charging again.
+1. Keep this draft unmerged. The external comparison missed the 95% target. Two public addresses in the 30-route sample failed strict building checks. Verify postcode conflicts and multiple buildings with a production-suitable geocoder. Do not weaken checks to inflate success rates.
+2. With separate approval, configure an isolated preview. Repeat the comparison using the actual providers. Check real car routes, slow requests, failures, saved addresses, B53/B 53, separate B and 23, pickup and discount changes. Verify 6,000/6,001 m and 20,000/20,001 m. Confirm one complete ticket after a hosted Stripe test-mode webhook, retry and payment reconciliation. Hosted tests and independent review remain outstanding. No lint scripts are defined.
+3. Require a fresh independent review and green checks. Only after separate owner approval outside ordering hours, verify the backend before serving the updated frontend. Observe new quote failures, checkout totals, webhooks and kitchen tickets for 15 minutes.
+4. If a critical regression occurs restore both prior Render releases, revert the PR, verify pickup and delivery, and reconcile pending sessions without charging twice. No database rollback. The old estimation risk returns.

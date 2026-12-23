@@ -126,6 +126,7 @@ export default function OrderPage() {
   const deliveryReady = type !== "delivery" || (addressValid && verified && !tooFar && postalOk);
   const unverified = type === "delivery" && addressValid && postalOk && !!serverPricing && !verified;
   useEffect(() => { setConfirmed(false); }, [address, type, distance, deliveryFee, deliveryReady]);
+  const minimumMessage = t("order.deliveryMinimum").replace("{min}", eur(settings.minOrder)).replace("{more}", eur(Math.max(0, settings.minOrder - deliveryTotal)));
   const minOk = type !== "delivery" || !deliveryReady || deliveryTotal >= settings.minOrder;
   const phoneDigits = phone.replace(/\D/g, "").length;
   const phoneOk = phoneDigits >= 9;
@@ -145,7 +146,7 @@ export default function OrderPage() {
     if (!phoneOk) reasons.push(t("order.needPhone"));
     if (type === "delivery" && !address.trim()) reasons.push(t("order.needAddress"));
     else if (!postalOk) reasons.push(t("order.needPostcode"));
-    if (!minOk) reasons.push(`Delivery minimum is ${eur(settings.minOrder)} — add ${eur(Math.max(0, settings.minOrder - deliveryTotal))} more.`);
+    if (!minOk) reasons.push(minimumMessage);
     if (type === "delivery" && !deliveryOn) reasons.push(t("order.deliveryOff"));
     if (tooFar) reasons.push(t("order.deliveryRadius"));
     if (closed) reasons.push(t("order.temporarilyClosed"));
@@ -154,7 +155,7 @@ export default function OrderPage() {
     if (invalidCount > 0) reasons.push(t("cart.issuesBlock"));
     if (preErr) reasons.push(t(preErr));
     return reasons;
-  }, [hoursReady, user, phoneOk, type, address, postalOk, minOk, settings.minOrder, deliveryTotal, tooFar, deliveryOn, closed, open.open, scheduled, unavailable, invalidCount, preErr, t]);
+  }, [hoursReady, user, phoneOk, type, address, postalOk, minOk, minimumMessage, tooFar, deliveryOn, closed, open.open, scheduled, unavailable, invalidCount, preErr, t]);
   const canPay = !!serverPricing && deliveryReady && (type === "pickup" || confirmed) && !shop.cartOffline && !shop.review && !shop.cartBusy && hoursReady && payBlockers.length === 0 && !paying && cart.length > 0;
 
   const pay = async () => {
@@ -357,8 +358,8 @@ export default function OrderPage() {
                   )}
                   {verified && (
                     <p className="text-xs font-bold text-cherry/60">
-                      {t("order.drivingDistance")}: {distance.toLocaleString(lang, { maximumFractionDigits: 3 })} km
-                      {" · "}<span translate="no">Google Maps</span>
+                      {t("order.drivingDistance")}: {distance.toLocaleString(lang, { maximumFractionDigits: 4 })} km
+                      {" · "}<a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer" className="underline" translate="no">© OpenStreetMap contributors</a>
                     </p>
                   )}
                   {unverified && (
@@ -379,7 +380,7 @@ export default function OrderPage() {
                   {tooFar && <p className="text-xs font-black text-cherry-bright">{t("order.deliveryRadius")}</p>}
                   {!minOk && (
                     <p className="text-xs font-bold text-cherry-bright">
-                      Delivery minimum is {eur(settings.minOrder)} — add {eur(settings.minOrder - deliveryTotal)} more.
+                      {minimumMessage}
                     </p>
                   )}
                   <input
