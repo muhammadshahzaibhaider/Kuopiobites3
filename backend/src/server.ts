@@ -552,7 +552,7 @@ app.post("/api/uploads", uploadLimiter, requireStaff("manager"), express.raw({
 function validateDeliveryAddress(type: "pickup" | "delivery", address?: string): void {
   if (type !== "delivery") return;
   if (!address || address.length > 200) throw new Error("order.addressRequired");
-  const postcode = address.match(/\b(\d{5})\b/)?.[1];
+  const postcode = address.match(/\b(70 ?\d{3}|70\d \d{2})\b/)?.[1];
   if (!postcode || !postcode.startsWith("70")) throw new Error("order.postcode");
 }
 
