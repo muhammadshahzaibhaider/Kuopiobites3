@@ -85,6 +85,13 @@ async function csrfHeader(): Promise<string> {
   return csrfFromCookie() ?? csrfToken ?? fetchCsrfToken();
 }
 
+function onStorefront() {
+  if (typeof window === "undefined") return false;
+  const { pathname, search } = window.location;
+  const returning = /^\/track\/?$/.test(pathname) && new URLSearchParams(search).get("payment") === "success";
+  return !returning && !/^\/admin(?:\/|$)/.test(pathname);
+}
+
 async function request<T>(path: string, init: RequestInit, timeoutMs = REQUEST_TIMEOUT_MS): Promise<T> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -101,6 +108,11 @@ async function request<T>(path: string, init: RequestInit, timeoutMs = REQUEST_T
       ...init,
       signal: controller.signal,
     });
+    // A tab opened before activation may still have the shop in memory.
+    // Hard navigation drops the router cache, not cart storage or session cookies.
+    if (response.status === 503 && response.headers.get("X-KB-Maintenance") === "1" && onStorefront()) {
+      window.location.replace("/");
+    }
     if (response.ok && (
       (method === "POST" && ["/api/auth/admin-login", "/api/auth/logout", "/api/auth/reset-password"].includes(path))
       || (method === "DELETE" && path === "/api/account")
@@ -139,6 +151,7 @@ export async function api<T>(
 ): Promise<T> {
   const method = (opts.method ?? "GET").toUpperCase();
   const headers: Record<string, string> = { accept: "application/json" };
+  if (path === "/api/store-closure" && onStorefront()) headers["x-kb-storefront"] = "1";
   if (opts.body !== undefined) headers["content-type"] = "application/json";
   if (opts.staff) headers["x-session-scope"] = "staff";
   if (kitchenReaderId && opts.staff && method === "GET" && ["/api/orders", "/api/reservations"].includes(path)) {

@@ -114,6 +114,14 @@ app.post(
   }
 );
 
+// Refuse new purchases before session/database work, including bare API aliases.
+// Existing Stripe returns, events and kitchen operations keep their own handlers.
+app.post(["/api/checkout/session", "/api/orders"], (_req, res, next) => {
+  if (process.env.MAINTENANCE_MODE !== "true") return next();
+  res.set({ "Cache-Control": "no-store", "Retry-After": "300" });
+  res.status(503).json({ error: "maintenance.active" });
+});
+
 app.use(express.json({ limit: CFG.jsonBodyLimit, strict: true }));
 // Shared catalogue responses have no user-specific middleware or Set-Cookie.
 const sharedCatalog = (req: Request) => req.method === "GET" && (
