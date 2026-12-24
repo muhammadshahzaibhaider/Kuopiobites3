@@ -4,6 +4,7 @@ import { AnimatePresence, motion } from "framer-motion";
 import { cx } from "@/lib/format";
 import { useLang } from "@/lib/i18n";
 import { OrderFeedbackInbox } from "@/admin/order-feedback";
+import { staffLoginError } from "@/admin/login-error";
 import { kitchenFeedIsStale } from "@/admin/kitchen-feed";
 import { useShop, useTick } from "@/lib/store";
 import { Ic } from "@/admin/icons";
@@ -29,7 +30,7 @@ function Gate() {
   const [u, setU] = useState("");
   const [p, setP] = useState("");
   const [show, setShow] = useState(false);
-  const [err, setErr] = useState(false);
+  const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
   return (
     <div className="grid min-h-screen place-items-center bg-[#F6F1E4] px-4 py-10">
@@ -75,10 +76,10 @@ function Gate() {
               /* Unlock in this same click — awaiting login drops the gesture. */
               unlockAudio();
               setBusy(true);
-              setErr(false);
+              setErr("");
               const problem = await adminLogin(u, p); // POST /api/auth/admin-login
               setBusy(false);
-              if (problem) setErr(true);
+              if (problem !== null) setErr(staffLoginError(problem));
             }}
           >
             <label className="block text-[11px] font-black uppercase tracking-wide text-cherry/50">
@@ -89,7 +90,7 @@ function Gate() {
                 name="admin_username"
                 autoComplete="off"
                 value={u}
-                onChange={(e) => { setU(e.target.value); setErr(false); }}
+                onChange={(e) => { setU(e.target.value); setErr(""); }}
               />
             </label>
             <label className="block text-[11px] font-black uppercase tracking-wide text-cherry/50">
@@ -102,7 +103,7 @@ function Gate() {
                   name="admin_password"
                   autoComplete="current-password"
                   value={p}
-                  onChange={(e) => { setP(e.target.value); setErr(false); }}
+                  onChange={(e) => { setP(e.target.value); setErr(""); }}
                 />
                 <button
                   type="button"
@@ -114,7 +115,7 @@ function Gate() {
                 </button>
               </span>
             </label>
-            {err && <p className="rounded-xl border border-brick/25 bg-brick/5 px-3 py-2 text-xs font-black text-brick">Wrong username or password.</p>}
+            {err && <p role="alert" className="rounded-xl border border-brick/25 bg-brick/5 px-3 py-2 text-xs font-black text-brick">{err}</p>}
             <button
               disabled={busy}
               className="min-h-[46px] w-full rounded-xl bg-gold font-display text-sm font-black text-cherry-dark shadow-card transition hover:bg-gold-deep hover:text-cream disabled:opacity-60"
