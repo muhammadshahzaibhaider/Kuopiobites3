@@ -1,0 +1,7 @@
+{
+  "name": "kuopio-bites-render-postgres",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": { "test": "node --import tsx --test checkout.test.mjs" },
+  "dependencies": { "pg": "8.23.1" }
+}
