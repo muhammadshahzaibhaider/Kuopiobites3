@@ -16,7 +16,18 @@ db.from = (table) => {
 };
 const orders = require("../src/supabase-orders.ts");
 require.cache[require.resolve("../src/supabase-orders.ts")].exports = {
-  ...orders, listOrders: async (limit, includeActive) => {
+  ...orders,
+  listActiveOrders: async () => {
+    reads++;
+    return [{ id: "live", paymentStatus: "paid", status: "placed" }];
+  },
+  listOrderHistory: async (query) => {
+    assert.equal(query.page, 2);
+    assert.equal(query.limit, 12);
+    assert.equal(query.status, "completed");
+    return { orders: [{ id: "history", paymentStatus: "paid", status: "completed" }], total: 13 };
+  },
+  listOrders: async (limit, includeActive) => {
     assert.equal(limit, 300);
     assert.equal(includeActive, true);
     reads++;
@@ -30,6 +41,23 @@ before(async () => {
   server = require("../src/server.ts").default.listen(0, "127.0.0.1");
   await new Promise(resolve => server.once("listening", resolve));
   origin = "http://127.0.0.1:" + server.address().port;
+});
+
+test("live snapshots and paged history use separate staff-only routes", async () => {
+  const history = origin + "/api/orders/history?page=2&limit=12&status=completed";
+  assert.equal((await fetch(history)).status, 403);
+  const liveResponse = await fetch(origin + "/api/orders/live", { headers });
+  const reader = liveResponse.body.pipeThrough(new TextDecoderStream()).getReader();
+  assert.deepEqual(JSON.parse((await reader.read()).value).data.map(order => order.id), ["live"]);
+  await reader.cancel();
+  const response = await fetch(history, { headers });
+  assert.match(response.headers.get("content-type"), /application\/json/);
+  assert.equal(response.headers.get("cache-control"), "no-store");
+  const { data } = await response.json();
+  assert.equal(data.total, 13);
+  assert.deepEqual(data.orders.map(order => order.id), ["history"]);
+  const oversized = await fetch(origin + "/api/orders/history?limit=51", { headers });
+  assert.equal(oversized.status, 400);
 });
 after(() => { server.closeAllConnections(); server.close(); });
 

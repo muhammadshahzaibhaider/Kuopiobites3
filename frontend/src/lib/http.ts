@@ -154,7 +154,7 @@ export async function api<T>(
   if (path === "/api/store-closure" && onStorefront()) headers["x-kb-storefront"] = "1";
   if (opts.body !== undefined) headers["content-type"] = "application/json";
   if (opts.staff) headers["x-session-scope"] = "staff";
-  if (kitchenReaderId && opts.staff && method === "GET" && ["/api/orders", "/api/reservations"].includes(path)) {
+  if (kitchenReaderId && opts.staff && method === "GET" && path === "/api/orders/live") {
     headers["x-kitchen-reader"] = kitchenReaderId;
   }
   const epoch = customerEpoch;

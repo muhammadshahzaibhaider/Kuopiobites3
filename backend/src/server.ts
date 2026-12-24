@@ -10,7 +10,10 @@ import Stripe from "stripe";
 import { CFG } from "./config";
 import { authClient, codeFlowAuthClient, db as supabaseDb, logActivity } from "./supabase";
 import { getItem, listCategories, listItems, toDatabaseItem } from "./supabase-menu";
-import { getOrder, listCustomerOrders, listOrders } from "./supabase-orders";
+import {
+  getOrder, helsinkiOrderRange, listActiveOrders, listCustomerOrders, listOrderExport,
+  listOrderHistory, listOrders, orderExportQuery, orderHistoryQuery, readTodayOrderTotals,
+} from "./supabase-orders";
 import {
   claimFeedbackPrompt, eligibleFeedback, feedbackPageSchema, feedbackPromptSchema, feedbackSchema,
   readFeedback, submitFeedback,
@@ -778,11 +781,25 @@ function withStatus(order: Order) {
   return { ...order, status: orderStatus(order) };
 }
 
+// Keep the combined response available during backend-first rollouts and old admin sessions.
 app.get("/api/orders", requireStaff("kitchen"), wrap((req, res) => kitchenResponse(req, res, async () => {
   const orders = await listOrders(300, true);
   return orders.filter(order => order.paymentStatus === "paid" || order.paymentStatus === "refunded")
     .map(withStatus);
 })));
+
+app.get("/api/orders/live", requireStaff("kitchen"), wrap((req, res) => kitchenResponse(req, res, async () =>
+  (await listActiveOrders()).map(withStatus),
+)));
+
+app.get("/api/orders/history", requireStaff("kitchen"), wrap(async (req, res) => {
+  const { orders, total } = await listOrderHistory(orderHistoryQuery.parse(req.query));
+  ok(res, { orders: orders.map(withStatus), total });
+}));
+
+app.get("/api/orders/history/export", requireStaff("kitchen"), wrap(async (req, res) => {
+  ok(res, await listOrderExport(orderExportQuery.parse(req.query)));
+}));
 
 app.get("/api/orders/:id", wrap(async (req, res) => {
   const id = paramId.parse(req.params.id);
@@ -1426,6 +1443,21 @@ app.get("/api/customers", requireStaff("manager"), wrap(async (_req, res) => {
     lifetimeSpend: Math.round((metrics.get(customer.id)?.lifetimeSpend ?? 0) * 100) / 100,
   })));
 }));
+
+app.get("/api/admin/dashboard", requireStaff("kitchen"), wrap(async (req, res) => {
+  const range = helsinkiOrderRange(1);
+  const canSeeCustomers = currentAuth(req)?.role !== "kitchen";
+  const [orders, reservations, signups] = await Promise.all([
+    readTodayOrderTotals(range),
+    supabaseDb.from("reservations").select("id", { count: "exact", head: true }).gte("date", range.date).neq("status", "declined"),
+    canSeeCustomers
+      ? supabaseDb.from("customers").select("id", { count: "exact", head: true }).gte("created_at", range.start).lt("created_at", range.end)
+      : Promise.resolve({ count: null, error: null }),
+  ]);
+  if (reservations.error) throw reservations.error;
+  if (signups.error) throw signups.error;
+  ok(res, { ...orders, upcomingReservations: reservations.count ?? 0, signupsToday: signups.count });
+}));
 app.delete("/api/customers/:id", requireStaff("owner"), wrap(async (req, res) => {
   const id = paramId.parse(req.params.id);
   const { data: customer, error: readError } = await supabaseDb.from("customers").select("id").eq("id", id).maybeSingle();
@@ -1439,21 +1471,24 @@ app.delete("/api/customers/:id", requireStaff("owner"), wrap(async (req, res) =>
 }));
 app.get("/api/analytics/report", requireStaff("manager"), wrap(async (req, res) => {
   const query = z.object({ days: z.enum(["7", "14", "30"]).optional() }).strict().parse(req.query);
-  const [{ data: reservations, error }, orders] = await Promise.all([
-    supabaseDb.from("reservations").select("status").eq("status", "pending").limit(10000),
-    listOrders(10000),
+  const days = Number(query.days ?? "7");
+  const now = Date.now();
+  const [{ count: pendingReservations, error }, orders] = await Promise.all([
+    supabaseDb.from("reservations").select("id", { count: "exact", head: true }).eq("status", "pending"),
+    listOrders(10000, false, helsinkiOrderRange(days, now)),
   ]);
   if (error) throw error;
-  ok(res, buildAnalyticsReport(orders, Number(query.days ?? "7"), reservations?.length ?? 0));
+  ok(res, buildAnalyticsReport(orders, days, pendingReservations ?? 0, now));
 }));
 
 app.get("/api/analytics/summary", requireStaff("manager"), wrap(async (_req, res) => {
-  const [{ data: reservations, error }, orders] = await Promise.all([
-    supabaseDb.from("reservations").select("status").eq("status", "pending").limit(10000),
-    listOrders(10000),
+  const now = Date.now();
+  const [{ count: pendingReservations, error }, orders] = await Promise.all([
+    supabaseDb.from("reservations").select("id", { count: "exact", head: true }).eq("status", "pending"),
+    listOrders(10000, false, helsinkiOrderRange(30, now)),
   ]);
   if (error) throw error;
-  const report = buildAnalyticsReport(orders, 30, reservations?.length ?? 0);
+  const report = buildAnalyticsReport(orders, 30, pendingReservations ?? 0, now);
   ok(res, { orders: report.orders, revenue: report.revenue, refunded: report.refunded, topItems: report.items.slice(0, 10).map((item) => [item.name, item.quantity]), pendingReservations: report.pendingReservations });
 }));
 app.get("/api/admin/activity", requireStaff("manager"), wrap(async (_req, res) => {

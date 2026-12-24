@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { orderLineDetails } from "@/lib/cart-lines";
 import { eur } from "@/lib/format";
 import { StoreClosureControl } from "./store-closure";
@@ -8,34 +8,43 @@ import { RESTAURANT } from "@/lib/menu";
 import { todayStrHelsinki } from "@/lib/hours";
 import { useLang } from "@/lib/i18n";
 import { useShop, useTick } from "@/lib/store";
-import { apiAnalyticsReport, type AnalyticsReport } from "@/lib/api";
+import { apiAnalyticsReport, apiDashboardTotals, apiOrderExport, apiOrderHistory, type AnalyticsReport, type DashboardTotals } from "@/lib/api";
 import type { Order, OrderStatus, Reservation } from "@/lib/types";
 import { Ic } from "./icons";
 import { Bars, Confirm, DataTable, Drawer, EmptyState, Field, GhostBtn, Pill, PrimaryBtn, StatCard, Toolbar, downloadCSV, fmtDT, inputCls, statusTone, useDelayedReady, SkeletonRows, type Col, type FilterDef } from "./ui";
 
 const NEXT: Record<OrderStatus, OrderStatus> = { placed: "accepted", accepted: "preparing", preparing: "ready", ready: "completed", completed: "completed", cancelled: "cancelled" };
+const HISTORY_SORT_COLUMNS: Record<string, string> = {
+  id: "id", time: "created_at", cust: "contact_name", total: "total", ready: "estimated_ready_at", status: "status",
+};
 
 /* ══ DASHBOARD ══ */
 export function DashboardView({ go }: { go: (v: string) => void }) {
-  const { orders, reservations, users, orderStatus, settings, saveSettings, logAudit, toast } = useShop();
+  const { orders, orderStatus, settings, saveSettings, logAudit, toast, staffRole } = useShop();
   const { t } = useLang();
   const [range, setRange] = useState<7 | 30>(7);
   const [savingDelivery, setSavingDelivery] = useState(false);
   const [report, setReport] = useState<AnalyticsReport | null>(null);
+  const [totals, setTotals] = useState<DashboardTotals | null>(null);
+  const [summaryRefresh, setSummaryRefresh] = useState(0);
+  const [summaryError, setSummaryError] = useState(false);
   const deliveryOn = settings.deliveryEnabled !== false;
   const ready = useDelayedReady("dash");
   useEffect(() => {
+    if (staffRole === "kitchen") return;
     let active = true;
     apiAnalyticsReport(range).then((value) => { if (active) setReport(value); }).catch(() => { if (active) setReport(null); });
     return () => { active = false; };
-  }, [range]);
+  }, [range, staffRole, summaryRefresh]);
+  useEffect(() => {
+    let active = true;
+    setSummaryError(false);
+    apiDashboardTotals().then((value) => { if (active) setTotals(value); }).catch(() => { if (active) setSummaryError(true); });
+    return () => { active = false; };
+  }, [summaryRefresh]);
   const today = todayStrHelsinki();
 
-  const todays = orders.filter((o) => new Date(o.createdAt).toLocaleDateString("en-CA", { timeZone: "Europe/Helsinki" }) === today);
-  const revenue = todays.filter((o) => !o.refunded && ["paid", "demo_paid"].includes(String(o.paymentStatus))).reduce((a, o) => a + o.total, 0);
   const pending = orders.filter((o) => ["placed", "accepted", "preparing"].includes(orderStatus(o)) && !o.refunded).length;
-  const upcoming = reservations.filter((r) => r.date >= today && r.status !== "declined").length;
-  const newUsers = users.filter((u) => new Date(u.createdAt).toLocaleDateString("en-CA", { timeZone: "Europe/Helsinki" }) === today).length;
   const offCount = Object.values(settings.offItems).filter((s) => s.off || s.offToday === today).length;
 
   const days = useMemo(() => (report?.revenueByDay ?? []).map((day) => ({
@@ -44,20 +53,24 @@ export function DashboardView({ go }: { go: (v: string) => void }) {
   })), [report]);
 
   const top = useMemo((): [string, number][] => (report?.items ?? []).slice(0, 5).map((item) => [item.name, item.quantity]), [report]);
-  const revenueToday = report?.revenueByDay.at(-1)?.revenue ?? revenue;
+  const revenueToday = report?.revenueByDay.at(-1)?.revenue ?? totals?.revenueToday;
 
   const feed = useMemo(() => [...orders].sort((a, b) => b.createdAt - a.createdAt).slice(0, 6), [orders]);
 
   if (!ready) return <SkeletonRows n={8} />;
   return (
     <div className="space-y-5">
+      <div className="flex items-center justify-end gap-3">
+        {summaryError && <span role="alert" className="text-xs font-bold text-brick">Dashboard totals could not be loaded.</span>}
+        <GhostBtn onClick={() => setSummaryRefresh((value) => value + 1)}>Refresh totals</GhostBtn>
+      </div>
       <div className="grid gap-3 sm:grid-cols-3 xl:grid-cols-6">
-        <StatCard label={t("admin.orders") + " today"} value={todays.length} icon="orders" onClick={() => go("orders.queue")} />
-        <StatCard label="Revenue today" value={eur(revenueToday)} icon="analytics" tone="green" onClick={() => go("analytics.sales")} />
+        <StatCard label={t("admin.orders") + " today"} value={totals?.ordersToday ?? "—"} icon="orders" onClick={() => go("orders.history")} />
+        <StatCard label="Revenue today" value={revenueToday === undefined ? "—" : eur(revenueToday)} icon="analytics" tone="green" onClick={() => go("analytics.sales")} />
         <StatCard label="Pending orders" value={pending} icon="clock" tone="orange" onClick={() => go("orders.queue")} />
-        <StatCard label="Reservations" value={upcoming} icon="calendar" onClick={() => go("dining.list")} />
+        <StatCard label="Reservations" value={totals?.upcomingReservations ?? "—"} icon="calendar" onClick={() => go("dining.list")} />
         <StatCard label="Off-menu items" value={offCount} icon="warn" tone={offCount ? "red" : "gray"} onClick={() => go("menu.off")} />
-        <StatCard label="New sign-ups" value={newUsers} icon="users" tone="gold" onClick={() => go("customers")} />
+        <StatCard label="New sign-ups" value={totals?.signupsToday ?? "—"} icon="users" tone="gold" onClick={() => go("customers")} />
       </div>
 
       <div className="grid gap-4 lg:grid-cols-3">
@@ -147,23 +160,59 @@ export function OrdersView({ mode }: { mode: "queue" | "history" | "refunds" }) 
   const [refundReason, setRefundReason] = useState("");
   const [readyMinutes, setReadyMinutes] = useState("25");
   const [savingReadyTime, setSavingReadyTime] = useState(false);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(12);
+  const [draftSearch, setDraftSearch] = useState("");
+  const [search, setSearch] = useState("");
+  const [sort, setSort] = useState<{ key: string; dir: 1 | -1 }>({ key: "time", dir: -1 });
+  const [revision, setRevision] = useState(0);
+  const [history, setHistory] = useState<{ key: string; orders: Order[]; total: number; error?: boolean }>();
+  const historyRequest = useRef<{ key: string; result: ReturnType<typeof apiOrderHistory> }>();
+  const [exporting, setExporting] = useState(false);
   const ready = useDelayedReady(mode);
+  const isHistory = mode !== "queue";
+  const filtersQuery = new URLSearchParams({ mode, sort: HISTORY_SORT_COLUMNS[sort.key], direction: sort.dir === 1 ? "asc" : "desc" });
+  if (fStatus !== "all") filtersQuery.set("status", fStatus);
+  if (fType !== "all") filtersQuery.set("type", fType);
+  if (fDate === "today") filtersQuery.set("today", "1");
+  if (search) filtersQuery.set("search", search);
+  const historyQuery = isHistory ? `${filtersQuery}&page=${page}&limit=${pageSize}` : "";
+  const requestKey = `${historyQuery}:${revision}`;
+  const currentHistory = history?.key === requestKey ? history : undefined;
+
+  useEffect(() => {
+    if (!historyQuery) return;
+    let active = true;
+    if (historyRequest.current?.key !== requestKey) {
+      historyRequest.current = { key: requestKey, result: apiOrderHistory(historyQuery) };
+    }
+    historyRequest.current.result.then((result) => {
+      if (!active) return;
+      const lastPage = Math.max(1, Math.ceil(result.total / pageSize));
+      if (page > lastPage) setPage(lastPage);
+      else setHistory({ ...result, key: requestKey });
+    }).catch(() => {
+      if (active) setHistory({ key: requestKey, orders: [], total: 0, error: true });
+    });
+    return () => { active = false; };
+  }, [historyQuery, requestKey, page, pageSize]);
+
+  const reloadHistory = () => setRevision((value) => value + 1);
+  const setFilter = (setter: (value: string) => void) => (value: string) => { setPage(1); setter(value); };
 
   const base = useMemo(() => {
-    let list = [...orders].sort((a, b) => b.createdAt - a.createdAt);
-    if (mode === "refunds") list = list.filter((o) => o.refunded);
-    if (mode === "queue") list = list.filter((o) => !o.refunded && !["completed", "cancelled"].includes(orderStatus(o)));
-    return list;
-  }, [orders, mode, orderStatus]);
+    if (isHistory) return currentHistory?.orders ?? [];
+    return [...orders].sort((a, b) => b.createdAt - a.createdAt);
+  }, [orders, isHistory, currentHistory]);
 
   useEffect(() => {
     if (!detail) return;
     const live = base.find((o) => o.id === detail.id);
     if (!live && mode === "queue") setDetail(null);
-    if (live && (live.statusOverride ?? live.status) !== (detail.statusOverride ?? detail.status)) {
+    if (live && (orderStatus(live) !== orderStatus(detail) || live.paymentStatus !== detail.paymentStatus || live.estimatedReadyAt !== detail.estimatedReadyAt)) {
       setDetail(live);
     }
-  }, [base, detail, mode]);
+  }, [base, detail, mode, orderStatus]);
 
   useEffect(() => {
     if (!detail?.estimatedReadyAt) { setReadyMinutes(String(settings.readyTimeMinutes)); return; }
@@ -171,6 +220,7 @@ export function OrdersView({ mode }: { mode: "queue" | "history" | "refunds" }) 
   }, [detail?.id, detail?.estimatedReadyAt, settings.readyTimeMinutes]);
 
   const rows = useMemo(() => {
+    if (isHistory) return base;
     let list = base;
     if (fStatus !== "all") list = list.filter((o) => orderStatus(o) === fStatus);
     if (fType !== "all") list = list.filter((o) => o.type === fType);
@@ -179,7 +229,7 @@ export function OrdersView({ mode }: { mode: "queue" | "history" | "refunds" }) 
       list = list.filter((o) => new Date(o.createdAt).toLocaleDateString("en-CA", { timeZone: "Europe/Helsinki" }) === today);
     }
     return list;
-  }, [base, fStatus, fType, fDate, orderStatus]);
+  }, [base, isHistory, fStatus, fType, fDate, orderStatus]);
 
   const groups = useMemo(() => {
     if (group === "none") return null;
@@ -193,9 +243,9 @@ export function OrdersView({ mode }: { mode: "queue" | "history" | "refunds" }) 
   }, [rows, group, orderStatus]);
 
   const filters: FilterDef[] = [
-    { id: "status", label: "Status", value: fStatus, set: setFStatus, options: [{ value: "all", label: "All statuses" }, ...["placed", "accepted", "preparing", "ready", "completed"].map((s) => ({ value: s, label: s }))] },
-    { id: "type", label: "Type", value: fType, set: setFType, options: [{ value: "all", label: "Pickup + Delivery" }, { value: "pickup", label: "Pickup" }, { value: "delivery", label: "Delivery" }] },
-    { id: "date", label: "Date", value: fDate, set: setFDate, options: [{ value: "all", label: "All dates" }, { value: "today", label: "Today" }] },
+    { id: "status", label: "Status", value: fStatus, set: setFilter(setFStatus), options: [{ value: "all", label: "All statuses" }, ...["placed", "accepted", "preparing", "ready", "completed", "cancelled"].map((s) => ({ value: s, label: s }))] },
+    { id: "type", label: "Type", value: fType, set: setFilter(setFType), options: [{ value: "all", label: "Pickup + Delivery" }, { value: "pickup", label: "Pickup" }, { value: "delivery", label: "Delivery" }] },
+    { id: "date", label: "Date", value: fDate, set: setFilter(setFDate), options: [{ value: "all", label: "All dates" }, { value: "today", label: "Today" }] },
   ];
 
   const cols: Col<Order>[] = [
@@ -229,7 +279,7 @@ export function OrdersView({ mode }: { mode: "queue" | "history" | "refunds" }) 
       render: (o) =>
         mode !== "refunds" && orderStatus(o) !== "completed" ? (
           <button
-            onClick={async (e) => { e.stopPropagation(); const next = NEXT[orderStatus(o)]; if (await setOrderStatus(o.id, next)) toast(`${o.id} → ${next === "accepted" ? "preparing" : next}`); }}
+            onClick={async (e) => { e.stopPropagation(); const next = NEXT[orderStatus(o)]; if (await setOrderStatus(o.id, next)) { if (isHistory) reloadHistory(); toast(`${o.id} → ${next === "accepted" ? "preparing" : next}`); } }}
             className="inline-flex min-h-[30px] items-center gap-1 rounded-lg bg-cherry px-2.5 text-[11px] font-black text-cream hover:bg-cherry-bright"
           >
             <Ic n="chevR" size={12} /> {NEXT[orderStatus(o)]}
@@ -242,21 +292,30 @@ export function OrdersView({ mode }: { mode: "queue" | "history" | "refunds" }) 
 
   const renderTable = (list: Order[]) => (
     <DataTable
+      key={isHistory ? historyQuery : undefined}
       rows={list}
       cols={cols}
       id={(o) => o.id}
-      loading={!ready}
+      loading={!ready || (isHistory && !currentHistory)}
+      serverSort={isHistory ? { ...sort, change: (key) => {
+        setPage(1);
+        setSort((previous) => ({ key, dir: previous.key === key && previous.dir === 1 ? -1 : 1 }));
+      } } : undefined}
       search={(o, q) => o.id.toLowerCase().includes(q) || o.customer.name.toLowerCase().includes(q)}
       selectable
       bulk={(selected, clear) => {
-        // A refresh can remove a selected ticket while the table stays mounted.
-        const ids = mode === "queue" ? selected.filter((id) => base.some((o) => o.id === id)) : selected;
-        if (!ids.length) return null;
+        const picked = base.filter((o) => selected.includes(o.id));
+        if (!picked.length) return null;
         return (
           <>
-            <span className="text-xs font-black text-cherry">{ids.length} selected</span>
-            <GhostBtn onClick={async () => { const results = await Promise.all(ids.map((id) => setOrderStatus(id, NEXT[orderStatus(orders.find((o) => o.id === id)!)] ?? "accepted"))); if (results.every(Boolean)) toast(`${ids.length} advanced`); clear(); }}>Advance status</GhostBtn>
-            <GhostBtn onClick={() => { downloadCSV("orders.csv", [["id", "total", "status"], ...ids.map((id) => { const o = orders.find((x) => x.id === id)!; return [o.id, o.total, orderStatus(o)]; })]); clear(); }}><Ic n="csv" size={12} /> CSV</GhostBtn>
+            <span className="text-xs font-black text-cherry">{picked.length} selected</span>
+            <GhostBtn onClick={async () => {
+              const results = await Promise.all(picked.map((o) => setOrderStatus(o.id, NEXT[orderStatus(o)])));
+              if (isHistory && results.some(Boolean)) reloadHistory();
+              if (results.every(Boolean)) toast(`${picked.length} advanced`);
+              clear();
+            }}>Advance status</GhostBtn>
+            <GhostBtn onClick={() => { downloadCSV("orders.csv", [["id", "total", "status"], ...picked.map((o) => [o.id, o.total, orderStatus(o)])]); clear(); }}><Ic n="csv" size={12} /> CSV</GhostBtn>
           </>
         );
       }}
@@ -270,16 +329,40 @@ export function OrdersView({ mode }: { mode: "queue" | "history" | "refunds" }) 
     />
   );
 
+  const exportOrders = async () => {
+    const columns = ["id", "date", "customer", "type", "total", "status"];
+    if (!isHistory) {
+      downloadCSV("orders.csv", [columns, ...rows.map((o) => [o.id, fmtDT(o.createdAt), o.customer.name, o.type, o.total, orderStatus(o)])]);
+      return;
+    }
+    setExporting(true);
+    try {
+      const exported = await apiOrderExport(filtersQuery.toString());
+      downloadCSV("orders.csv", [columns, ...exported.map((o) => [o.id, fmtDT(o.createdAt), o.name, o.type, o.total, o.status])]);
+    } catch { toast("Orders could not be exported", "err"); }
+    finally { setExporting(false); }
+  };
+  const pageCount = Math.max(1, Math.ceil((currentHistory?.total ?? 0) / pageSize));
+
   return (
     <div className="overflow-hidden rounded-2xl border border-cherry/10 bg-cream-deep/40">
+      {isHistory && <form className="flex flex-wrap items-center gap-2 border-b border-cherry/10 px-4 py-3" onSubmit={(e) => {
+        e.preventDefault();
+        setPage(1);
+        setSearch(draftSearch.trim());
+      }}>
+        <input className={`${inputCls} max-w-xs`} value={draftSearch} maxLength={120} onChange={(e) => setDraftSearch(e.target.value)} aria-label="Search orders" placeholder="Order number or customer" />
+        <button type="submit" className="rounded-lg border border-cherry/20 px-3 py-2 text-xs font-bold">Search</button>
+        <GhostBtn onClick={reloadHistory} disabled={!currentHistory}>Refresh orders</GhostBtn>
+      </form>}
       <Toolbar
         filters={filters}
         group={group}
         onGroup={setGroup}
-        groupOptions={[{ value: "none", label: "No grouping" }, { value: "status", label: "By status" }, { value: "hour", label: "By hour" }]}
-        action={<PrimaryBtn icon="csv" onClick={() => downloadCSV("orders.csv", [["id", "date", "customer", "type", "total", "status"], ...rows.map((o) => [o.id, fmtDT(o.createdAt), o.customer.name, o.type, o.total, orderStatus(o)])])}>Export CSV</PrimaryBtn>}
+        groupOptions={[{ value: "none", label: "No grouping" }, { value: "status", label: isHistory ? "By status on this page" : "By status" }, { value: "hour", label: isHistory ? "By hour on this page" : "By hour" }]}
+        action={<PrimaryBtn icon="csv" disabled={exporting} onClick={exportOrders}>Export CSV</PrimaryBtn>}
       />
-      {groups ? (
+      {currentHistory?.error ? <p role="alert" className="p-4 text-sm font-bold text-brick">Orders could not be loaded. Use Refresh orders to try again.</p> : groups?.length ? (
         <div className="space-y-4 p-4">
           {groups.map(([k, list]) => (
             <div key={k} className="overflow-hidden rounded-xl border border-cherry/10 bg-cream">
@@ -291,6 +374,19 @@ export function OrdersView({ mode }: { mode: "queue" | "history" | "refunds" }) 
       ) : (
         renderTable(rows)
       )}
+
+      {isHistory && <div className="flex flex-wrap items-center justify-between gap-3 border-t border-cherry/10 px-4 py-3 text-xs font-bold text-cherry/60">
+        <label className="flex items-center gap-2">Orders per page
+          <select className="rounded-lg border border-cherry/20 bg-cream px-2 py-1" value={pageSize} onChange={(e) => { setPage(1); setPageSize(Number(e.target.value)); }}>
+            {[12, 25, 50].map((size) => <option key={size}>{size}</option>)}
+          </select>
+        </label>
+        <div className="flex items-center gap-2">
+          <GhostBtn disabled={!currentHistory || page === 1} onClick={() => setPage((value) => value - 1)}>Previous page</GhostBtn>
+          <span aria-live="polite">{currentHistory && !currentHistory.error ? `Page ${page} of ${pageCount} · ${currentHistory.total} orders` : `Page ${page}`}</span>
+          <GhostBtn disabled={!currentHistory || page >= pageCount} onClick={() => setPage((value) => value + 1)}>Next page</GhostBtn>
+        </div>
+      </div>}
 
       <Drawer open={!!detail} onClose={() => setDetail(null)} title={detail ? `Order ${detail.id}` : ""} wide>
         {detail && (
@@ -350,9 +446,9 @@ export function OrdersView({ mode }: { mode: "queue" | "history" | "refunds" }) 
                   setSavingReadyTime(true);
                   const updated = await setOrderReadyTime(detail.id, minutes);
                   setSavingReadyTime(false);
-                  if (updated) { setDetail(updated); toast("Customer ready-time estimate saved"); }
+                  if (updated) { if (isHistory) reloadHistory(); setDetail(updated); toast("Customer ready-time estimate saved"); }
                 }}>{savingReadyTime ? "Saving…" : "Set estimate"}</PrimaryBtn>
-                {detail.estimatedReadyAt && <GhostBtn onClick={async () => { const updated = await setOrderReadyTime(detail.id, null); if (updated) { setDetail(updated); toast("Ready-time estimate cleared"); } }}>Clear</GhostBtn>}
+                {detail.estimatedReadyAt && <GhostBtn onClick={async () => { const updated = await setOrderReadyTime(detail.id, null); if (updated) { if (isHistory) reloadHistory(); setDetail(updated); toast("Ready-time estimate cleared"); } }}>Clear</GhostBtn>}
               </div>
               <div className="flex flex-wrap gap-1.5">{[10, 15, 20, 30, 45].map((minutes) => <button key={minutes} type="button" onClick={() => setReadyMinutes(String(minutes))} className="min-h-[34px] rounded-lg border border-cherry/15 bg-cream px-2.5 text-xs font-black text-cherry">+{minutes} min</button>)}</div>
             </section>
@@ -367,7 +463,7 @@ export function OrdersView({ mode }: { mode: "queue" | "history" | "refunds" }) 
               {orderStatus(detail) !== "completed" && (
                 <select value={orderStatus(detail)} onChange={async (e) => {
                   const next = e.target.value as OrderStatus;
-                  await setOrderStatus(detail.id, next);
+                  if (await setOrderStatus(detail.id, next) && isHistory) reloadHistory();
                 }} className={inputCls + " w-auto"}>
                   {["placed", "accepted", "preparing", "ready", "completed"].map((s) => <option key={s} value={s}>{s}</option>)}
                 </select>
@@ -375,7 +471,7 @@ export function OrdersView({ mode }: { mode: "queue" | "history" | "refunds" }) 
               <GhostBtn onClick={() => printTicket(detail)}><Ic n="print" size={13} /> Print ticket</GhostBtn>
               {!detail.refunded && (
                 <button
-                  onClick={async () => { if (await refundOrder(detail.id)) { logAudit(`refund ${detail.id}: ${refundReason || "no reason"}`); toast(`${detail.id} refunded`, "err"); setDetail(null); } }}
+                  onClick={async () => { if (await refundOrder(detail.id)) { if (isHistory) reloadHistory(); logAudit(`refund ${detail.id}: ${refundReason || "no reason"}`); toast(`${detail.id} refunded`, "err"); setDetail(null); } }}
                   className="ml-auto min-h-[36px] rounded-lg border border-brick px-3 text-xs font-black text-brick hover:bg-brick hover:text-cream"
                 >
                   Refund order
@@ -408,7 +504,7 @@ function printTicket(o: Order) {
 
 /* ══ DINING ══ */
 export function DiningView({ mode }: { mode: "calendar" | "list" | "slots" }) {
-  const { reservations, setReservationStatus, settings, saveSettings, toast } = useShop();
+  const { reservations, reservationRead, refreshReservations, setReservationStatus, settings, saveSettings, toast } = useShop();
   const [month, setMonth] = useState(() => { const d = new Date(); return { y: d.getFullYear(), m: d.getMonth() }; });
   const [selRes, setSelRes] = useState<Reservation | null>(null);
   const [blockedSlotsText, setBlockedSlotsText] = useState(settings.blockedSlots.join("\n"));
@@ -416,6 +512,10 @@ export function DiningView({ mode }: { mode: "calendar" | "list" | "slots" }) {
   const [savingBlocks, setSavingBlocks] = useState(false);
   const [blockError, setBlockError] = useState("");
   const ready = useDelayedReady(mode);
+
+  useEffect(() => {
+    if (mode !== "slots") void refreshReservations();
+  }, [mode, refreshReservations]);
 
   useEffect(() => {
     setBlockedSlotsText(settings.blockedSlots.join("\n"));
@@ -446,6 +546,13 @@ export function DiningView({ mode }: { mode: "calendar" | "list" | "slots" }) {
     if (ok) toast("Reservation slot settings saved and reloaded from the database");
   };
 
+  const reservationActions = (
+    <div className="mb-3 flex items-center justify-end gap-2 px-3 pt-2">
+      {reservationRead === "error" && <span role="alert" className="text-xs font-bold text-brick">Reservations could not be loaded.</span>}
+      <GhostBtn onClick={refreshReservations} disabled={reservationRead === "loading"}>Refresh reservations</GhostBtn>
+    </div>
+  );
+
   if (mode === "calendar") {
     const first = new Date(month.y, month.m, 1);
     const startDay = (first.getDay() + 6) % 7; // Monday first
@@ -454,6 +561,7 @@ export function DiningView({ mode }: { mode: "calendar" | "list" | "slots" }) {
     const tone = (s?: string) => (s === "accepted" ? "bg-[#2e7d32]/20 border-[#2e7d32]" : s === "declined" ? "bg-brick/10 border-brick/50" : "bg-gold/20 border-gold");
     return (
       <div className="rounded-2xl border border-cherry/10 bg-cream-deep/40 p-4">
+        {reservationActions}
         <div className="mb-3 flex items-center justify-between">
           <GhostBtn onClick={() => setMonth((m) => (m.m === 0 ? { y: m.y - 1, m: 11 } : { ...m, m: m.m - 1 }))}>‹</GhostBtn>
           <p className="font-display text-lg font-black text-cherry">{first.toLocaleDateString("en-GB", { month: "long", year: "numeric" })}</p>
@@ -521,10 +629,11 @@ export function DiningView({ mode }: { mode: "calendar" | "list" | "slots" }) {
   const sorted = [...reservations].sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time));
   return (
     <div className="overflow-hidden rounded-2xl border border-cherry/10 bg-cream-deep/40">
+      {reservationActions}
       <DataTable
         rows={sorted}
         id={(r) => r.id}
-        loading={!ready}
+        loading={!ready || reservationRead === "loading"}
         search={(r, q) => r.name.toLowerCase().includes(q) || r.date.includes(q)}
         cols={[
           { key: "date", label: "Date", sort: (r) => r.date, render: (r) => <span className="font-black">{r.date}</span> },

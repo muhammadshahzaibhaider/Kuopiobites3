@@ -99,9 +99,9 @@ export function PrimaryBtn({ children, onClick, icon = "plus", disabled = false 
     </button>
   );
 }
-export function GhostBtn({ children, onClick, className }: { children: React.ReactNode; onClick?: () => void; className?: string }) {
+export function GhostBtn({ children, onClick, className, disabled }: { children: React.ReactNode; onClick?: () => void; className?: string; disabled?: boolean }) {
   return (
-    <button onClick={onClick} className={cx("inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-cherry/20 px-3 text-xs font-black text-cherry transition hover:border-cherry hover:bg-cherry hover:text-cream", className)}>
+    <button type="button" onClick={onClick} disabled={disabled} className={cx("inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-cherry/20 px-3 text-xs font-black text-cherry transition enabled:hover:border-cherry enabled:hover:bg-cherry enabled:hover:text-cream disabled:opacity-40", className)}>
       {children}
     </button>
   );
@@ -187,7 +187,7 @@ export interface Col<T> {
   hideMd?: boolean;
 }
 export function DataTable<T>({
-  rows, cols, id, search, selectable, bulk, rowMenu, onRow, pageSizeDefault = 12, loading, empty,
+  rows, cols, id, search, selectable, bulk, rowMenu, onRow, pageSizeDefault = 12, loading, empty, serverSort,
 }: {
   rows: T[];
   cols: Col<T>[];
@@ -200,6 +200,8 @@ export function DataTable<T>({
   pageSizeDefault?: number;
   loading?: boolean;
   empty?: React.ReactNode;
+  /** Rows already belong to one server page. The caller owns search and pagination. */
+  serverSort?: { key: string; dir: 1 | -1; change: (key: string) => void };
 }) {
   const [q, setQ] = useState("");
   const [sortKey, setSortKey] = useState<string | null>(null);
@@ -221,7 +223,7 @@ export function DataTable<T>({
 
   useEffect(() => setPage(0), [q, rows.length, pageSize]);
   const pages = Math.max(1, Math.ceil(filtered.length / pageSize));
-  const pageRows = filtered.slice(page * pageSize, page * pageSize + pageSize);
+  const pageRows = serverSort ? filtered : filtered.slice(page * pageSize, page * pageSize + pageSize);
   const shown = Math.min(filtered.length, (page + 1) * pageSize);
 
   if (loading) return <SkeletonRows />;
@@ -230,10 +232,10 @@ export function DataTable<T>({
   return (
     <div>
       <div className="flex items-center gap-2 border-b border-cherry/10 px-4 py-2">
-        <label className="relative flex-1 sm:max-w-xs">
+        {!serverSort && <label className="relative flex-1 sm:max-w-xs">
           <span className="absolute left-3 top-1/2 -translate-y-1/2 text-cherry/40"><Ic n="search" size={14} /></span>
           <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search in table…" className="min-h-[34px] w-full rounded-lg border border-cherry/15 bg-cream pl-8 pr-3 text-xs font-bold placeholder:text-cherry/40" />
-        </label>
+        </label>}
         {sel.size > 0 && bulk && <div className="flex items-center gap-2 rounded-lg bg-gold/15 px-3 py-1">{bulk(Array.from(sel), () => setSel(new Set()))}</div>}
       </div>
 
@@ -259,9 +261,9 @@ export function DataTable<T>({
               {cols.map((c) => (
                 <th key={c.key} className={cx("px-3 py-2.5", c.hideMd && "hidden lg:table-cell")}>
                   {c.sort ? (
-                    <button onClick={() => { if (sortKey === c.key) setDir((d) => (d === 1 ? -1 : 1)); else { setSortKey(c.key); setDir(1); } }} className="inline-flex items-center gap-1 hover:text-cherry">
+                    <button onClick={() => { if (serverSort) serverSort.change(c.key); else if (sortKey === c.key) setDir((d) => (d === 1 ? -1 : 1)); else { setSortKey(c.key); setDir(1); } }} className="inline-flex items-center gap-1 hover:text-cherry">
                       {c.label}
-                      <Ic n="chevD" size={11} className={cx("transition", sortKey === c.key ? "opacity-100" : "opacity-0 group-hover:opacity-40", sortKey === c.key && dir === -1 && "rotate-180")} />
+                      <Ic n="chevD" size={11} className={cx("transition", (serverSort?.key ?? sortKey) === c.key ? "opacity-100" : "opacity-0 group-hover:opacity-40", (serverSort?.key ?? sortKey) === c.key && (serverSort?.dir ?? dir) === -1 && "rotate-180")} />
                     </button>
                   ) : (
                     c.label
@@ -318,7 +320,7 @@ export function DataTable<T>({
       </div>
 
       {/* pagination */}
-      <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-xs font-bold text-cherry/60">
+      {!serverSort && <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-xs font-bold text-cherry/60">
         <label className="flex items-center gap-2">
           Showing
           <select value={pageSize} onChange={(e) => setPageSize(parseInt(e.target.value))} className="min-h-[30px] rounded-lg border border-cherry/20 bg-cream px-1.5 font-black text-cherry">
@@ -342,7 +344,7 @@ export function DataTable<T>({
           <button disabled={page >= pages - 1} onClick={() => setPage((p) => p + 1)} className="grid h-8 w-8 place-items-center rounded-lg border border-cherry/15 disabled:opacity-30">›</button>
           <button disabled={page >= pages - 1} onClick={() => setPage(pages - 1)} className="grid h-8 w-8 place-items-center rounded-lg border border-cherry/15 disabled:opacity-30">»</button>
         </div>
-      </div>
+      </div>}
     </div>
   );
 }

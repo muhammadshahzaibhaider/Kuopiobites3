@@ -148,7 +148,12 @@ export const apiCreateCheckoutSession = async (o: CheckoutInput, stillValid: () 
     throw error;
   }
 };
-export const apiListOrders = () => api<Order[]>("/api/orders", { staff: true });
+export const liveOrdersPath = "/api/orders/live";
+export const apiListActiveOrders = () => api<Order[]>(liveOrdersPath, { staff: true });
+export const apiOrderHistory = (query: string) =>
+  api<{ orders: Order[]; total: number }>(`/api/orders/history?${query}`, { staff: true });
+export const apiOrderExport = (query: string) =>
+  api<{ id: string; createdAt: number; name: string; type: Order["type"]; total: number; status: OrderStatus }[]>(`/api/orders/history/export?${query}`, { staff: true });
 export const apiGetOrder = (id: string) => api<Order>(`/api/orders/${id}`);
 export const apiConfirmCheckoutReturn = (id: string, sessionId?: string) =>
   api<Order | { pending: true }>(`/api/orders/${encodeURIComponent(id)}/confirm-return`, { method: "POST", body: { sessionId } });
@@ -210,6 +215,13 @@ export const apiPutTranslation = (lang: "en" | "fi", key: string, value: string)
   api<{ ok: true }>(`/api/translations`, { method: "PUT", body: { lang, key, value }, staff: true });
 export const apiActivity = () => api<{ ts: number; who: string; role: string; msg: string }[]>("/api/admin/activity", { staff: true });
 export const apiAnalytics = () => api<Record<string, unknown>>("/api/analytics/summary", { staff: true });
+export interface DashboardTotals {
+  ordersToday: number;
+  revenueToday: number;
+  upcomingReservations: number;
+  signupsToday: number | null;
+}
+export const apiDashboardTotals = () => api<DashboardTotals>("/api/admin/dashboard", { staff: true });
 export interface AnalyticsReport {
   days: number; orders: number; revenue: number; averageOrderValue: number;
   refunded: number; refundedAmount: number; pickup: number; delivery: number;

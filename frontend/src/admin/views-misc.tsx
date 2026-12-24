@@ -7,7 +7,7 @@ import { useLang } from "@/lib/i18n";
 import { RESTAURANT } from "@/lib/menu";
 import { useShop } from "@/lib/store";
 import { AuditTab, Switch } from "@/app/admin/v3tabs";
-import { apiAnalyticsReport, apiListWalkInStreaks, apiResolveWalkInStreak, type AnalyticsReport, type WalkInStreakClaim } from "@/lib/api";
+import { apiAnalyticsReport, apiCustomers, apiListWalkInStreaks, apiResolveWalkInStreak, type AnalyticsReport, type WalkInStreakClaim } from "@/lib/api";
 import { Ic } from "./icons";
 import { WebsiteNoticeSettings } from "./website-notice-settings";
 import { Bars, DataTable, EmptyState, Field, GhostBtn, Pill, PrimaryBtn, StatCard, downloadCSV, inputCls, useDelayedReady, type Col } from "./ui";
@@ -61,30 +61,39 @@ export function WalkInStreaksView() {
 }
 
 export function CustomersView() {
-  const { users, orders } = useShop();
-  const ready = useDelayedReady("customers");
-  type Row = { id: string; name: string; email: string; phone?: string; orders: number; spend: number; marketing: boolean; createdAt: number };
-  const rows: Row[] = users.map((u) => {
-    const mine = orders.filter((o) => o.userId === u.id);
-    return { id: u.id, name: u.name, email: u.email, phone: u.phone, orders: u.orderCount ?? mine.length, spend: u.lifetimeSpend ?? mine.filter((order) => !order.refunded).reduce((sum, order) => sum + order.total, 0), marketing: u.marketing, createdAt: u.createdAt };
-  });
+  type Row = Awaited<ReturnType<typeof apiCustomers>>[number];
+  const [rows, setRows] = useState<Row[]>([]);
+  const [state, setState] = useState<"loading" | "ready" | "error">("loading");
+  const [revision, setRevision] = useState(0);
+  useEffect(() => {
+    let active = true;
+    apiCustomers().then((customers) => {
+      if (!active) return;
+      setRows(customers);
+      setState("ready");
+    }).catch(() => { if (active) setState("error"); });
+    return () => { active = false; };
+  }, [revision]);
   const cols: Col<Row>[] = [
     { key: "name", label: "Name", sort: (r) => r.name, render: (r) => <span className="font-black text-cherry">{r.name}</span> },
     { key: "email", label: "Contact", render: (r) => <span className="text-xs text-cherry/70">{r.email}{r.phone ? ` · ${r.phone}` : ""}</span> },
-    { key: "orders", label: "Orders", sort: (r) => r.orders, render: (r) => <span className="tabular-nums">{r.orders}</span> },
-    { key: "spend", label: "Lifetime spend", sort: (r) => r.spend, render: (r) => <span className="font-black tabular-nums">{eur(r.spend)}</span> },
+    { key: "orders", label: "Orders", sort: (r) => r.orderCount, render: (r) => <span className="tabular-nums">{r.orderCount}</span> },
+    { key: "spend", label: "Lifetime spend", sort: (r) => r.lifetimeSpend, render: (r) => <span className="font-black tabular-nums">{eur(r.lifetimeSpend)}</span> },
     { key: "marketing", label: "Marketing", hideMd: true, render: (r) => <Pill tone={r.marketing ? "green" : "gray"}>{r.marketing ? "opted in" : "—"}</Pill> },
-    { key: "joined", label: "Joined", sort: (r) => r.createdAt, render: (r) => <span className="tabular-nums text-cherry/60">{new Date(r.createdAt).toLocaleDateString("fi-FI")}</span> },
+    { key: "joined", label: "Joined", sort: (r) => r.created_at, render: (r) => <span className="tabular-nums text-cherry/60">{new Date(r.created_at).toLocaleDateString("fi-FI")}</span> },
   ];
   return (
     <div className="space-y-4">
       <div className="grid gap-3 sm:grid-cols-3">
-        <StatCard label="Registered customers" value={users.length} icon="users" />
-        <StatCard label="Ordered at least once" value={rows.filter((r) => r.orders > 0).length} icon="orders" tone="green" />
-        <StatCard label="Avg lifetime spend" value={eur(rows.length ? rows.reduce((a, r) => a + r.spend, 0) / rows.length : 0)} icon="analytics" tone="gold" />
+        <StatCard label="Registered customers" value={rows.length} icon="users" />
+        <StatCard label="Ordered at least once" value={rows.filter((r) => r.orderCount > 0).length} icon="orders" tone="green" />
+        <StatCard label="Avg lifetime spend" value={eur(rows.length ? rows.reduce((a, r) => a + r.lifetimeSpend, 0) / rows.length : 0)} icon="analytics" tone="gold" />
       </div>
       <div className="overflow-hidden rounded-2xl border border-cherry/10 bg-cream-deep/40">
-        <DataTable rows={rows} cols={cols} id={(r) => r.id} loading={!ready} search={(r, q) => r.name.toLowerCase().includes(q) || r.email.toLowerCase().includes(q)} empty={<EmptyState icon="users" title="No customers yet" sub="Account sign-ups on the public site appear here." />} />
+        {state === "error" ? <div role="alert" className="flex items-center gap-3 p-4 text-sm font-bold text-brick">
+          Customers could not be loaded.
+          <GhostBtn onClick={() => { setState("loading"); setRevision((value) => value + 1); }}>Retry</GhostBtn>
+        </div> : <DataTable rows={rows} cols={cols} id={(r) => r.id} loading={state === "loading"} search={(r, q) => r.name.toLowerCase().includes(q) || r.email.toLowerCase().includes(q)} empty={<EmptyState icon="users" title="No customers yet" sub="Account sign-ups on the public site appear here." />} />}
       </div>
     </div>
   );
