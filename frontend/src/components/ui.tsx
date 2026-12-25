@@ -210,6 +210,16 @@ export function Steam({ className }: { className?: string }) {
   );
 }
 
+export function CartOutlineIcon({ size }: { size: number }) {
+  return (
+    <svg viewBox="0 0 24 24" width={size} height={size} fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
+      <circle cx="9" cy="20" r="1.6" />
+      <circle cx="17" cy="20" r="1.6" />
+      <path d="M3 4h2.5l2.2 11h9.8l2-8H6.2" />
+    </svg>
+  );
+}
+
 export function QtyStepper({
   qty,
   onChange,
