@@ -10,7 +10,7 @@ import { cartOptionLabel, isItemOff } from "@/lib/v3";
 import { whatsappUrl } from "@/lib/menu";
 import { useLang } from "@/lib/i18n";
 import { useShop } from "@/lib/store";
-import { LineThumb, QtyStepper } from "./ui";
+import { CartOutlineIcon, LineThumb, QtyStepper } from "./ui";
 import WhatsAppIcon from "./WhatsAppIcon";
 
 export default function CartDrawer() {
@@ -98,7 +98,9 @@ export default function CartDrawer() {
               )}
               {cart.length === 0 ? cartOffline || review ? null : (
                 <div className="mt-16 text-center">
-                  <div className="mx-auto grid h-20 w-20 place-items-center rounded-full bg-cream-deep text-4xl"></div>
+                  <div className="mx-auto grid h-20 w-20 place-items-center rounded-full bg-cream-deep text-cherry/75">
+                    <CartOutlineIcon size={36} />
+                  </div>
                   <p className="mt-4 font-display text-xl font-black text-cherry">{t("cart.empty")}</p>
                   <p className="mt-1 text-sm text-cherry/70">{t("cart.emptyNote")}</p>
                   <Link

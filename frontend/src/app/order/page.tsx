@@ -6,7 +6,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { quoteIdentity } from "@/lib/quote-identity";
 import AuthForm from "@/components/AuthForm";
-import { LineThumb, QtyStepper } from "@/components/ui";
+import { CartOutlineIcon, LineThumb, QtyStepper } from "@/components/ui";
 import { cx, eur, fmtDate, vatPct } from "@/lib/format";
 import { lineErrorKey } from "@/lib/cart-errors";
 import { computeDiscount, etaLabel, isItemOff, validatePreorder } from "@/lib/v3";
@@ -199,10 +199,7 @@ export default function OrderPage() {
     return (
       <div className="container-x pt-32 text-center">
         <div className="mx-auto grid h-24 w-24 place-items-center rounded-full bg-cream-deep text-cherry/60">
-          <svg viewBox="0 0 24 24" width="44" height="44" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-            <circle cx="9" cy="20" r="1.6" /><circle cx="17" cy="20" r="1.6" />
-            <path d="M3 4h2.5l2.2 11h9.8l2-8H6.2" />
-          </svg>
+          <CartOutlineIcon size={44} />
         </div>
         <h1 className="mt-5 font-display text-3xl font-black text-cherry">{t("cart.empty")}</h1>
         <p className="mt-2 text-cherry/70">Fill it with something hot and delicious first.</p>
