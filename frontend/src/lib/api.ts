@@ -111,6 +111,7 @@ export type CartQuote = {
   subtotal: number;
   deliveryFee: number;
   deliveryDistanceKm?: number;
+  deliveryStatus?: "address" | "mismatch" | "unavailable" | "verified";
   weightKg: number;
   total: number;
   vat: number;

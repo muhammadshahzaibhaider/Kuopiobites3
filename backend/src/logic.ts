@@ -1,5 +1,5 @@
 import { listItems } from "./supabase-menu";
-import { cartWeightKg, deliveryCoverageKm, deliveryFeeFor, resolveDeliveryDistanceKm } from "./delivery";
+import { cartWeightKg, deliveryCoverageKm, deliveryFeeFor, resolveDeliveryRoute, type DeliveryRoute } from "./delivery";
 import { loadSettings as loadSupabaseSettings } from "./supabase-settings";
 import { computeDiscount, todayDayH, validatePreorder } from "./lib/v3";
 import { expectedUnitPrice, priceEachLine, type LineErrorCode, type PricedLine } from "./lib/line-pricing";
@@ -19,6 +19,7 @@ export interface PricedCart {
   subtotal: number;
   deliveryFee: number;
   deliveryDistanceKm?: number;
+  deliveryStatus?: DeliveryRoute["status"];
   weightKg: number;
   discount: { title: string; amount: number; offerId?: string; freeDelivery?: boolean } | undefined;
   /** cart line key → the part of `discount.amount` that belongs to that line */
@@ -37,6 +38,7 @@ export interface PricedLines {
   subtotal: number;
   deliveryFee: number;
   deliveryDistanceKm?: number;
+  deliveryStatus?: DeliveryRoute["status"];
   weightKg: number;
   discount: { title: string; amount: number; offerId?: string; freeDelivery?: boolean } | undefined;
   /** cart line key → the part of `discount.amount` that belongs to that line */
@@ -57,11 +59,13 @@ async function totalsFor(
   type: "pickup" | "delivery",
   lang: Lang,
   code?: string,
-  address?: string
+  address?: string,
+  freshRoute = false
 ) {
   const subtotal = Math.round(priced.reduce((a, l) => a + l.qty * l.unitPrice, 0) * 100) / 100;
   const weightKg = cartWeightKg(items, priced);
-  const deliveryDistanceKm = type === "delivery" ? await resolveDeliveryDistanceKm(address) : undefined;
+  const route = type === "delivery" && s.deliveryEnabled !== false ? await resolveDeliveryRoute(address, freshRoute) : undefined;
+  const deliveryDistanceKm = route?.km;
   const disc = computeDiscount(s, priced, subtotal, lang, code, { type, distanceKm: deliveryDistanceKm, weightKg }, items);
   let deliveryFee = type === "delivery" ? deliveryFeeFor(s, deliveryDistanceKm, weightKg) : 0;
   if (disc.freeDelivery && type === "delivery") deliveryFee = 0;
@@ -72,6 +76,7 @@ async function totalsFor(
     subtotal,
     weightKg,
     deliveryDistanceKm,
+    deliveryStatus: route?.status,
     deliveryFee,
     total,
     vat,
@@ -145,7 +150,7 @@ export async function priceCart(
       unitPrice: expectedUnitPrice(s, items, l),
     };
   });
-  const totals = await totalsFor(s, items, repriced, type, lang, code, address);
+  const totals = await totalsFor(s, items, repriced, type, lang, code, address, true);
   return {
     lines: repriced.map((line) => line.pizza ? { ...line, options: [] } : line),
     ...totals,
@@ -180,7 +185,7 @@ export async function validateOrder(
   const priced = await priceCart(s, body.lines, body.type, body.lang ?? "en", body.code, items, body.address);
   const coverageKm = deliveryCoverageKm(s);
   if (body.type === "delivery" && s.deliveryEnabled === false) throw new Error("order.deliveryOff");
-  if (body.type === "delivery" && coverageKm > 0 && priced.deliveryDistanceKm === undefined)
+  if (body.type === "delivery" && priced.deliveryDistanceKm === undefined)
     throw new Error("order.deliveryUnverified");
   if (body.type === "delivery" && priced.deliveryDistanceKm !== undefined && coverageKm > 0 && priced.deliveryDistanceKm > coverageKm)
     throw new Error("order.deliveryRadius");
