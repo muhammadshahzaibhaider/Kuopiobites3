@@ -10,7 +10,10 @@ import Stripe from "stripe";
 import { CFG } from "./config";
 import { authClient, codeFlowAuthClient, db as supabaseDb, logActivity } from "./supabase";
 import { getItem, listCategories, listItems, toDatabaseItem } from "./supabase-menu";
-import { getOrder, listCustomerOrders, listOrders } from "./supabase-orders";
+import {
+  getOrder, helsinkiOrderRange, listActiveOrders, listCustomerOrders, listOrderExport,
+  listOrderHistory, listOrders, orderExportQuery, orderHistoryQuery, readTodayOrderTotals,
+} from "./supabase-orders";
 import {
   claimFeedbackPrompt, eligibleFeedback, feedbackPageSchema, feedbackPromptSchema, feedbackSchema,
   readFeedback, submitFeedback,
@@ -122,6 +125,28 @@ app.post(["/api/checkout/session", "/api/orders"], (_req, res, next) => {
   res.status(503).json({ error: "maintenance.active" });
 });
 
+/* Reject excess traffic before reading a session or querying Supabase. Stripe's
+   signed webhook and the emergency purchase guard are handled above. */
+const tooManyJson = (req: Request, res: Response) => {
+  const reset = (req as any).rateLimit?.resetTime as Date | undefined;
+  const retryAfter = reset ? Math.max(1, Math.ceil((reset.getTime() - Date.now()) / 1000)) : 60;
+  res.set({ "Retry-After": String(retryAfter), "Cache-Control": "no-store" });
+  res.status(429).json({ error: "auth.tooManyAttempts" });
+};
+const apiLimiter = rateLimit({ windowMs: CFG.rate.apiWindowMs, limit: CFG.rate.apiMax, standardHeaders: "draft-7", legacyHeaders: false, handler: tooManyJson });
+const kitchenLimiter = rateLimit({ windowMs: CFG.rate.kitchenWindowMs, limit: CFG.rate.kitchenMax, standardHeaders: "draft-7", legacyHeaders: false, handler: tooManyJson });
+const loginRate = {
+  windowMs: CFG.rate.loginWindowMs, limit: CFG.rate.loginMax, standardHeaders: "draft-7", legacyHeaders: false,
+  skipSuccessfulRequests: true, handler: tooManyJson,
+} as const;
+app.use("/api", (req, res, next) => {
+  // Long-running kitchen screens have their own budget so routine polling cannot throttle checkout.
+  const isKitchenRead = (req.method === "GET" || req.method === "HEAD") && /^\/orders(?:\/live)?\/?$/i.test(req.path);
+  return (isKitchenRead ? kitchenLimiter : apiLimiter)(req, res, next);
+});
+app.post("/api/auth/login", rateLimit(loginRate));
+app.post("/api/auth/admin-login", rateLimit(loginRate));
+
 app.use(express.json({ limit: CFG.jsonBodyLimit, strict: true }));
 // Shared catalogue responses have no user-specific middleware or Set-Cookie.
 const sharedCatalog = (req: Request) => req.method === "GET" && (
@@ -157,7 +182,7 @@ app.use((req, res, next) => {
   next();
 });
 
-const businessError = /^(?:auth\.|avail\.|order\.|pre\.|preorder\.|resv\.|item\.|payment\.|validation\.|account\.|promo\.|streak\.|https\.)/;
+const businessError = /^(?:auth|avail|order|pre|preorder|resv|item|payment|validation|account|promo|streak|https)\.[a-zA-Z0-9]+$/;
 const fail = (res: Response, code: number, error: string) => res.status(code).json({ error });
 const ok = (res: Response, data: unknown, code = 200) => res.status(code).json({ data });
 const wrap =
@@ -195,28 +220,13 @@ const publicUser = (row: any, favorites: string[] = []): Omit<User, "pass"> => (
 const authUser = (req: Request) => (req as any).customer as any;
 const authStaff = (req: Request) => (req as any).staff as { id: string; username: string; role: Role };
 
-/* Auth limiters answer with the same JSON envelope as every other error so the
-   SPA can show a human message instead of a raw "http 429". */
-const tooManyJson = (req: Request, res: Response) => {
-  const reset = (req as any).rateLimit?.resetTime as Date | undefined;
-  const retryAfter = reset ? Math.max(1, Math.ceil((reset.getTime() - Date.now()) / 1000)) : 60;
-  res.setHeader("Retry-After", String(retryAfter));
-  fail(res, 429, "auth.tooManyAttempts");
-};
 const authLimiter = rateLimit({ windowMs: CFG.rate.authWindowMs, limit: CFG.rate.authMax, standardHeaders: "draft-7", legacyHeaders: false, handler: tooManyJson });
-const loginLimiter = rateLimit({ windowMs: CFG.rate.loginWindowMs, limit: CFG.rate.loginMax, standardHeaders: "draft-7", legacyHeaders: false, handler: tooManyJson });
 const orderLimiter = rateLimit({ windowMs: CFG.rate.orderWindowMs, limit: CFG.rate.orderMax, standardHeaders: "draft-7", legacyHeaders: false });
 // Return-page retries must not consume the customer’s new-order allowance.
 const returnLimiter = rateLimit({ windowMs: CFG.rate.orderWindowMs, limit: CFG.rate.orderMax * 4, standardHeaders: "draft-7", legacyHeaders: false });
 const resvLimiter = rateLimit({ windowMs: CFG.rate.reservationWindowMs, limit: CFG.rate.reservationMax, standardHeaders: "draft-7", legacyHeaders: false });
 const uploadLimiter = rateLimit({ windowMs: CFG.rate.uploadWindowMs, limit: CFG.rate.uploadMax, standardHeaders: "draft-7", legacyHeaders: false });
 const newsletterLimiter = rateLimit({ windowMs: CFG.rate.newsletterWindowMs, limit: CFG.rate.newsletterMax, standardHeaders: "draft-7", legacyHeaders: false });
-/* Global ceiling across the whole API: generous enough for a real browsing
-   session (the client fires parallel GETs per page), tight enough to blunt
-   scraping and credential tooling. Per-endpoint limits above stay stricter. */
-const apiLimiter = rateLimit({ windowMs: CFG.rate.apiWindowMs, limit: CFG.rate.apiMax, standardHeaders: "draft-7", legacyHeaders: false, handler: tooManyJson });
-app.use("/api", apiLimiter);
-
 app.get(["/", "/api"], (_req, res) => {
   ok(res, { status: "ok", ts: Date.now() });
 });
@@ -373,7 +383,7 @@ app.get("/api/settings/website-notice", wrap(async (_req, res) => {
     return { row, session: data.session, lockedUntil: 0, emailNotConfirmed: false } as const;
   }
 
-  app.post("/api/auth/login", loginLimiter, wrap(async (req, res) => {
+  app.post("/api/auth/login", wrap(async (req, res) => {
     const b = loginSchema.parse(req.body);
     const result = await verifyLogin("customer", b.email, b.pass, requestIp(req));
     if (result.lockedUntil) {
@@ -386,7 +396,7 @@ app.get("/api/settings/website-notice", wrap(async (_req, res) => {
     ok(res, { user: publicUser(result.row) });
   }));
 
-  app.post("/api/auth/admin-login", loginLimiter, wrap(async (req, res) => {
+  app.post("/api/auth/admin-login", wrap(async (req, res) => {
     const b = staffLoginSchema.parse(req.body);
     const result = await verifyLogin("staff", b.username, b.password, requestIp(req));
     if (result.lockedUntil) {
@@ -778,11 +788,25 @@ function withStatus(order: Order) {
   return { ...order, status: orderStatus(order) };
 }
 
+// Keep the combined response available during backend-first rollouts and old admin sessions.
 app.get("/api/orders", requireStaff("kitchen"), wrap((req, res) => kitchenResponse(req, res, async () => {
   const orders = await listOrders(300, true);
   return orders.filter(order => order.paymentStatus === "paid" || order.paymentStatus === "refunded")
     .map(withStatus);
 })));
+
+app.get("/api/orders/live", requireStaff("kitchen"), wrap((req, res) => kitchenResponse(req, res, async () =>
+  (await listActiveOrders()).map(withStatus),
+)));
+
+app.get("/api/orders/history", requireStaff("kitchen"), wrap(async (req, res) => {
+  const { orders, total } = await listOrderHistory(orderHistoryQuery.parse(req.query));
+  ok(res, { orders: orders.map(withStatus), total });
+}));
+
+app.get("/api/orders/history/export", requireStaff("kitchen"), wrap(async (req, res) => {
+  ok(res, await listOrderExport(orderExportQuery.parse(req.query)));
+}));
 
 app.get("/api/orders/:id", wrap(async (req, res) => {
   const id = paramId.parse(req.params.id);
@@ -1426,6 +1450,21 @@ app.get("/api/customers", requireStaff("manager"), wrap(async (_req, res) => {
     lifetimeSpend: Math.round((metrics.get(customer.id)?.lifetimeSpend ?? 0) * 100) / 100,
   })));
 }));
+
+app.get("/api/admin/dashboard", requireStaff("kitchen"), wrap(async (req, res) => {
+  const range = helsinkiOrderRange(1);
+  const canSeeCustomers = currentAuth(req)?.role !== "kitchen";
+  const [orders, reservations, signups] = await Promise.all([
+    readTodayOrderTotals(range),
+    supabaseDb.from("reservations").select("id", { count: "exact", head: true }).gte("date", range.date).neq("status", "declined"),
+    canSeeCustomers
+      ? supabaseDb.from("customers").select("id", { count: "exact", head: true }).gte("created_at", range.start).lt("created_at", range.end)
+      : Promise.resolve({ count: null, error: null }),
+  ]);
+  if (reservations.error) throw reservations.error;
+  if (signups.error) throw signups.error;
+  ok(res, { ...orders, upcomingReservations: reservations.count ?? 0, signupsToday: signups.count });
+}));
 app.delete("/api/customers/:id", requireStaff("owner"), wrap(async (req, res) => {
   const id = paramId.parse(req.params.id);
   const { data: customer, error: readError } = await supabaseDb.from("customers").select("id").eq("id", id).maybeSingle();
@@ -1439,21 +1478,24 @@ app.delete("/api/customers/:id", requireStaff("owner"), wrap(async (req, res) =>
 }));
 app.get("/api/analytics/report", requireStaff("manager"), wrap(async (req, res) => {
   const query = z.object({ days: z.enum(["7", "14", "30"]).optional() }).strict().parse(req.query);
-  const [{ data: reservations, error }, orders] = await Promise.all([
-    supabaseDb.from("reservations").select("status").eq("status", "pending").limit(10000),
-    listOrders(10000),
+  const days = Number(query.days ?? "7");
+  const now = Date.now();
+  const [{ count: pendingReservations, error }, orders] = await Promise.all([
+    supabaseDb.from("reservations").select("id", { count: "exact", head: true }).eq("status", "pending"),
+    listOrders(10000, false, helsinkiOrderRange(days, now)),
   ]);
   if (error) throw error;
-  ok(res, buildAnalyticsReport(orders, Number(query.days ?? "7"), reservations?.length ?? 0));
+  ok(res, buildAnalyticsReport(orders, days, pendingReservations ?? 0, now));
 }));
 
 app.get("/api/analytics/summary", requireStaff("manager"), wrap(async (_req, res) => {
-  const [{ data: reservations, error }, orders] = await Promise.all([
-    supabaseDb.from("reservations").select("status").eq("status", "pending").limit(10000),
-    listOrders(10000),
+  const now = Date.now();
+  const [{ count: pendingReservations, error }, orders] = await Promise.all([
+    supabaseDb.from("reservations").select("id", { count: "exact", head: true }).eq("status", "pending"),
+    listOrders(10000, false, helsinkiOrderRange(30, now)),
   ]);
   if (error) throw error;
-  const report = buildAnalyticsReport(orders, 30, reservations?.length ?? 0);
+  const report = buildAnalyticsReport(orders, 30, pendingReservations ?? 0, now);
   ok(res, { orders: report.orders, revenue: report.revenue, refunded: report.refunded, topItems: report.items.slice(0, 10).map((item) => [item.name, item.quantity]), pendingReservations: report.pendingReservations });
 }));
 app.get("/api/admin/activity", requireStaff("manager"), wrap(async (_req, res) => {

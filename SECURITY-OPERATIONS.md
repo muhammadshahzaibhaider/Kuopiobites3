@@ -15,6 +15,17 @@ This workspace runs a hardened Express API that stores all data in **Supabase** 
 
 ## Secret inventory and rotation
 
+Set `API_UPSTREAM_URL` on the Next.js service at runtime. It forwards same-origin
+API and media requests and returns a generic outage message with a request ID.
+The old frontend variable is accepted server-side during rollout. Verify the
+Render forwarding path before relying on per-IP limits. The app's counters are
+process-local until a shared limiter or edge budget is configured. Live kitchen
+reads use a separate limit from checkout and other API requests.
+
+Before changing Stripe's live endpoint, verify the replacement in test mode.
+Retain the existing target until delivery works through the replacement and
+duplicate deliveries leave a single paid ticket.
+
 | Secret | Location | Rotation action |
 |---|---|---|
 | `SUPABASE_SERVICE_ROLE_KEY` / `sb_secret_…` | backend only | Rotate in Supabase Dashboard, update the secret manager, restart backend, and search logs/build artifacts for accidental exposure. |

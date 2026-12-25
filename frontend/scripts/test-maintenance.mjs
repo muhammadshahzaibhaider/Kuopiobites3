@@ -2,14 +2,12 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { spawn } from "node:child_process";
-import { cpSync, readFileSync } from "node:fs";
+import { cpSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 import { chromium } from "playwright";
 
 const origin = "http://127.0.0.1:49701";
-const api = JSON.parse(readFileSync(".next/routes-manifest.json")).rewrites.afterFiles
-  .find(r => r.source === "/api/:path*");
-assert.match(api.destination, /^http:\/\/127\.0\.0\.1:\d+\//);
+const deadApi = "http://127.0.0.1:49702";
 cpSync("public", ".next/standalone/public", { recursive: true });
 cpSync(".next/static", ".next/standalone/.next/static", { recursive: true });
 const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH });
@@ -31,7 +29,7 @@ await page.route("**/*", route => {
 const stale = await browser.newPage();
 async function check(on, prime = false) {
   const server = spawn(process.execPath, [".next/standalone/server.js"], {
-    env: { ...process.env, HOSTNAME: "127.0.0.1", PORT: "49701", MAINTENANCE_MODE: String(on) }, stdio: ["ignore", "ignore", "inherit"],
+    env: { ...process.env, HOSTNAME: "127.0.0.1", PORT: "49701", API_UPSTREAM_URL: deadApi, MAINTENANCE_MODE: String(on) }, stdio: ["ignore", "ignore", "inherit"],
   });
   try {
     for (let i = 0; i < 100; i++) {
@@ -69,6 +67,10 @@ async function check(on, prime = false) {
       assert.equal((await fetch(origin + path)).status, 200, path);
     }
     if (!on) {
+      const health = await fetch(origin + "/api/health");
+      assert.equal(health.status, 503);
+      assert.equal((await health.json()).error, "net.offline");
+      assert.doesNotMatch(JSON.stringify([...health.headers]), /49702/);
       // Revisit the same URL in the same tab without executing restored app scripts.
       await page.route("**/_next/static/**/*.js*", route => route.abort());
       const r = await page.goto(origin + "/order", { waitUntil: "commit" });

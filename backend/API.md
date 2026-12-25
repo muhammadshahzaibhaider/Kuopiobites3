@@ -1,6 +1,6 @@
 # Kuopio Bites Backend — REST Contract
 
-Base URL: `NEXT_PUBLIC_API_BASE_URL` in deployment configuration. The browser normally calls the same-origin Next proxy (`/api`), which forwards to this service. Responses are `{"data": ...}` on success and `{"error": "code"}` on failure.
+Set `API_UPSTREAM_URL` on the Next.js service at runtime. The browser calls same-origin `/api` routes and Next forwards them to Express. Responses contain `{"data": ...}` on success or `{"error": "code"}` on failure. Proxy outages also include a request ID for support.
 
 ## Session and request security
 

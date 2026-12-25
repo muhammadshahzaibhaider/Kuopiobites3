@@ -62,7 +62,6 @@ interface ShopCtx {
   /* True once the first session probe finished — pages use it before
      deciding whether "already logged in" redirects should fire. */
   authChecked: boolean;
-  users: User[];
   register: (d: { name: string; email: string; pass: string; phone?: string }) => Promise<string | null>;
   login: (email: string, pass: string, remember?: boolean) => Promise<string | null>;
   logout: () => void;
@@ -126,6 +125,8 @@ interface ShopCtx {
   orderStatus: (o: Order) => OrderStatus;
 
   reservations: Reservation[];
+  reservationRead: "loading" | "ready" | "error";
+  refreshReservations: () => Promise<void>;
   addReservation: (r: Omit<Reservation, "id" | "createdAt">) => Promise<Reservation>;
   cancelReservation: (id: string) => Promise<boolean>;
   setReservationStatus: (id: string, s: "accepted" | "declined") => Promise<boolean>;
@@ -183,7 +184,6 @@ export function ShopProvider({ children }: { children: React.ReactNode }) {
 
   const [orders, setOrders] = useState<Order[]>([]);
   const [kitchenOrderRead, setKitchenOrderRead] = useState<ShopCtx["kitchenOrderRead"]>({ lastSuccess: null, failed: false });
-  const [users, setUsers] = useState<User[]>([]);
   const [reservations, setReservations] = useState<Reservation[]>([]);
   const [cartOpen, setCartOpen] = useState(false);
   const [loginGate, setLoginGate] = useState(false);
@@ -466,37 +466,35 @@ export function ShopProvider({ children }: { children: React.ReactNode }) {
     return true;
   }
 
-  const orderFeed = useMemo(() => kitchenRead(kitchenStream("/api/orders", api.apiListOrders, feedError, kitchenReaderId), (rows) => {
+  const orderFeed = useMemo(() => kitchenRead(kitchenStream(api.liveOrdersPath, api.apiListActiveOrders, feedError, kitchenReaderId), (rows) => {
     setOrders(rows);
     setKitchenOrderRead({ lastSuccess: Date.now(), failed: false });
   }, (error) => {
     if (denied(error)) return;
     setKitchenOrderRead((previous) => previous.failed ? previous : { ...previous, failed: true });
   }), []);
-  const [reservationLoaded, setReservationLoaded] = useState<boolean | null>(null);
-  const reservationFeed = useMemo(() => kitchenRead(kitchenStream("/api/reservations", api.apiListReservations, feedError, kitchenReaderId), (rows) => {
+  const [reservationRead, setReservationRead] = useState<ShopCtx["reservationRead"]>("loading");
+  const reservationFeed = useMemo(() => kitchenRead(api.apiListReservations, (rows) => {
     setReservations(rows);
-    setReservationLoaded(true);
+    setReservationRead("ready");
   }, (error) => {
-    if (!denied(error)) setReservationLoaded((previous) => previous ?? false);
+    if (!denied(error)) setReservationRead("error");
   }), []);
-  const refreshKitchen = useCallback(async () => {
-    await Promise.all([orderFeed.refresh(), reservationFeed.refresh()]);
-  }, [orderFeed, reservationFeed]);
+  const refreshReservations = useCallback(() => {
+    setReservationRead("loading");
+    return reservationFeed.refresh();
+  }, [reservationFeed]);
   useEffect(() => () => {
     ++sessionGeneration.current;
     hydrating.current = false;
     orderFeed.invalidate();
     reservationFeed.invalidate();
-    setReservationLoaded(null);
+    setReservationRead("loading");
     setKitchenOrderRead({ lastSuccess: null, failed: false });
   }, [onAdmin, orderFeed, reservationFeed]);
 
   // Preserve the former immediate second attempt only for a failed initial read.
   // Each failure flag changes once. Later failures wait for the five-second poll.
-  useEffect(() => {
-    if (onAdmin && staffRole && reservationLoaded === false) void reservationFeed.refresh();
-  }, [onAdmin, staffRole, reservationLoaded, reservationFeed]);
   useEffect(() => {
     if (onAdmin && staffRole && kitchenOrderRead.failed && kitchenOrderRead.lastSuccess === null) {
       void orderFeed.refresh();
@@ -506,9 +504,9 @@ export function ShopProvider({ children }: { children: React.ReactNode }) {
   const clearStaffData = useCallback(() => {
     orderFeed.invalidate();
     reservationFeed.invalidate();
-    setReservationLoaded(null);
+    setReservationRead("loading");
     setKitchenOrderRead({ lastSuccess: null, failed: false });
-    setOrders([]); setReservations([]); setUsers([]);
+    setOrders([]); setReservations([]);
   }, [orderFeed, reservationFeed]);
 
   const endStaffSession = useCallback(() => {
@@ -533,7 +531,7 @@ export function ShopProvider({ children }: { children: React.ReactNode }) {
       /* Public pages skip staff session + ticket lists — those burned Hobby CPU/CDN. */
       const [s, publicItems, cats, tr, session, staffSession] = await Promise.all([
         api.fetchSettings(onAdmin), api.fetchItems(), api.fetchCategories(), api.fetchTranslations().catch(() => ({})),
-        api.apiSession(),
+        onAdmin ? Promise.resolve({ user: null, role: null }) : api.apiSession(),
         onAdmin ? api.apiStaffSession() : Promise.resolve({ user: null, role: null as string | null }),
       ]);
       if (generation !== sessionGeneration.current) return;
@@ -560,18 +558,12 @@ export function ShopProvider({ children }: { children: React.ReactNode }) {
       if (generation !== sessionGeneration.current) return;
       setStaffRole(staffSession.role);
       setAdminItems(items);
-      if (staffSession.role) {
-        // AdminShell owns both ticket feeds. Waiting here also blocks the first
-        // paid-order alert when only the reservation endpoint is stalled.
-        api.apiCustomers().then((cs) =>
-          generation === sessionGeneration.current && setUsers(cs.map((c) => ({ ...c, marketing: !!c.marketing, addresses: [], createdAt: c.created_at, orderCount: c.orderCount, lifetimeSpend: c.lifetimeSpend } as unknown as User)))
-        ).catch(() => {}); // kitchen role has no customer reads
-      } else if (onAdmin) {
+      if (onAdmin && !staffSession.role) {
         // Never hydrate the staff dashboard with a customer's personal history.
         clearStaffData();
-      } else if (session.user) {
+      } else if (!onAdmin && session.user) {
         api.apiAccountOrders().then((rows) => { if (generation === sessionGeneration.current) setOrders(rows); }).catch(() => {});
-      } else {
+      } else if (!onAdmin) {
         setOrders([]);
       }
     } catch (e) {
@@ -1061,7 +1053,8 @@ export function ShopProvider({ children }: { children: React.ReactNode }) {
       const upd = await api.apiPatchOrderStatus(id, s);
       orderFeed.invalidate();
       const nextStatus = upd.statusOverride ?? upd.status ?? s;
-      setOrders((p) => p.map((x) => (x.id === id ? { ...x, ...upd, statusOverride: nextStatus, status: nextStatus } : x)));
+      setOrders((p) => p.flatMap((x) => x.id !== id ? [x] :
+        nextStatus === "completed" || nextStatus === "cancelled" ? [] : [{ ...x, ...upd, statusOverride: nextStatus, status: nextStatus }]));
       return true;
     } catch (error) {
       const code = error instanceof Error ? error.message : "";
@@ -1085,7 +1078,7 @@ export function ShopProvider({ children }: { children: React.ReactNode }) {
     try {
       const upd = await api.apiRefundOrder(id);
       orderFeed.invalidate();
-      setOrders((p) => p.map((x) => (x.id === id ? { ...x, ...upd } : x)));
+      setOrders((p) => p.filter((x) => x.id !== upd.id));
       return true;
     } catch {
       toast("Refund could not be completed", "err");
@@ -1107,6 +1100,7 @@ export function ShopProvider({ children }: { children: React.ReactNode }) {
       await api.apiDeleteReservation(id);
       reservationFeed.invalidate();
       setReservations((p) => p.filter((x) => x.id !== id));
+      setReservationRead("ready");
       return true;
     } catch {
       toast("Reservation could not be cancelled", "err");
@@ -1118,6 +1112,7 @@ export function ShopProvider({ children }: { children: React.ReactNode }) {
       const upd = await api.apiPatchReservation(id, s);
       reservationFeed.invalidate();
       setReservations((p) => p.map((x) => (x.id === id ? { ...x, ...upd } : x)));
+      setReservationRead("ready");
       return true;
     } catch {
       toast("Reservation status could not be updated", "err");
@@ -1131,7 +1126,7 @@ export function ShopProvider({ children }: { children: React.ReactNode }) {
     overrides: { items: {}, order: {} },
     patchItem, saveMenuItem, archiveMenuItem, moveItem, moveItemTo, addItem, removeAdded, addCat, updateCat, deleteCat, setItemText,
     effectiveMenu, categories,
-    user, authChecked, users, register, login, logout, updateUser, changePassword, favorites, isFavorite, toggleFavorite, adminLogin, adminLogout, staffRole,
+    user, authChecked, register, login, logout, updateUser, changePassword, favorites, isFavorite, toggleFavorite, adminLogin, adminLogout, staffRole,
     cartBusy, cartError, dismissReceipt, cartOffline, review, acceptSaved, priceFailed,
     receipt: receipt && receipt.owner === user?.id && !cartBusy ? receipt : null,
     cart, addLine, setQty, removeLine, clearCart, syncCart, loginGate,
@@ -1142,8 +1137,8 @@ export function ShopProvider({ children }: { children: React.ReactNode }) {
     // Customer history can remain in memory on client-side navigation to /admin.
     orders: onAdmin && kitchenOrderRead.lastSuccess === null ? NO_TICKETS : orders,
     startCheckout, placeOrder, setOrderStatus, setOrderReadyTime, refundOrder, orderStatus,
-    reservations, addReservation, cancelReservation, setReservationStatus,
-    toasts, toast, logAudit, refresh, refreshKitchen, kitchenOrderRead,
+    reservations, reservationRead, refreshReservations, addReservation, cancelReservation, setReservationStatus,
+    toasts, toast, logAudit, refresh, refreshKitchen: orderFeed.refresh, kitchenOrderRead,
   };
   return <Ctx.Provider value={value}><React.Fragment key={customerEpoch}>{children}</React.Fragment></Ctx.Provider>;
 }

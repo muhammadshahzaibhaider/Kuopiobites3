@@ -87,6 +87,9 @@ jobs:
       - name: Production build and TypeScript
         working-directory: frontend
         run: npm run build
+      - name: Same-origin API proxy and webhook transport
+        working-directory: frontend
+        run: node scripts/test-upstream.mjs
       - name: Install browser for audio integration
         working-directory: frontend
         run: npx playwright install --with-deps chromium

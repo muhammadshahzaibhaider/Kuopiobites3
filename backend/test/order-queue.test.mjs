@@ -19,7 +19,24 @@ require.cache[source]={id:source,filename:source,loaded:true,exports:{...real,db
   return Promise.resolve(resolve({data:onlyActive?active.filter(o=>o.id>cursor).slice(0,500):[ticket('KB-recent-history','completed')],error:null}));
  }};return q;
 }}}};
-const {listOrders}=require('../src/supabase-orders.ts');
+const {listOrders, listActiveOrders, helsinkiOrderRange}=require('../src/supabase-orders.ts');
 test('active kitchen orders remain visible beyond history limits and the first database page',async()=>{
  const orders=await listOrders(300,true);assert.equal(orders.length,502);assert.equal(pages,2);assert.ok(orders.find(o=>o.id==='KB-0500'));
+});
+
+test('live queue reads only active pages and never queries recent history', async () => {
+  const before = pages;
+  const orders = await listActiveOrders();
+  assert.equal(pages - before, 2);
+  assert.equal(orders.length, 501);
+  assert.ok(orders.every(order => order.id !== 'KB-recent-history'));
+});
+
+test('Helsinki date filters cover 23 and 25 hour clock-change days', () => {
+  assert.deepEqual(helsinkiOrderRange(1, Date.parse('2026-03-29T10:00:00Z')), {
+    date: '2026-03-29', start: '2026-03-28T22:00:00.000Z', end: '2026-03-29T21:00:00.000Z',
+  });
+  assert.deepEqual(helsinkiOrderRange(1, Date.parse('2026-10-25T10:00:00Z')), {
+    date: '2026-10-25', start: '2026-10-24T21:00:00.000Z', end: '2026-10-25T22:00:00.000Z',
+  });
 });

@@ -17,7 +17,7 @@ Jalkasenkatu 7, 70820 Kuopio · 044 981 6223.
 cd frontend && npm ci && npm run dev    # :3000
 cd backend && npm ci && npm run dev     # :4000
 ```
-Production is two Vercel projects. Set `NEXT_PUBLIC_API_BASE_URL` on the frontend. REST contract: `backend/API.md`.
+Deploy the Next.js frontend and Express API as separate services. Set `API_UPSTREAM_URL` on the frontend service at runtime. See `backend/API.md` for the API contract and `SECURITY-OPERATIONS.md` for deployment checks.
 
 ## Pages
 | Route | What it is |

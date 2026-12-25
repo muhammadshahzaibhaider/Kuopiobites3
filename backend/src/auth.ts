@@ -105,7 +105,7 @@ export async function readAuth(req: Request, res: Response, next: NextFunction):
   try {
     // A staff auth outage must not look like a revoked kitchen session.
     const unavailable = (error: { status?: number } | null) =>
-      requestedScope === "staff" && req.method === "GET" && ["/api/orders", "/api/reservations"].includes(req.path)
+      requestedScope === "staff" && req.method === "GET"
       && error && ![400, 401, 403].includes(error.status ?? 0);
     const lookup = accessToken ? await db.auth.getUser(accessToken) : null;
     if (unavailable(lookup?.error ?? null)) return void res.status(503).json({ error: "auth.unavailable" });

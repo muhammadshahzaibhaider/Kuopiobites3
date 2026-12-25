@@ -3,7 +3,6 @@
  * so the browser never calls localhost or a hard-coded backend host directly.
  * Authentication is carried only by HttpOnly cookies; no JWT is stored in JS.
  */
-const ENV_BASE = process.env.NEXT_PUBLIC_API_BASE_URL || "";
 const CSRF_COOKIE = "kb_csrf";
 const REQUEST_TIMEOUT_MS = 15_000;
 let csrfToken: string | null = null;
@@ -32,12 +31,6 @@ export function listenCustomerChange(reset: () => void) {
     customerEvents.removeEventListener("expired", reset);
     window.removeEventListener("storage", storage);
   };
-}
-
-export function apiBase(): string {
-  /* Relative URLs keep cookies same-origin in the browser. ENV_BASE is used only
-     by server-side tooling/tests that import this module. */
-  return typeof window === "undefined" ? ENV_BASE : "";
 }
 
 /* Compatibility exports: bearer tokens are intentionally no longer persisted. */
@@ -102,7 +95,7 @@ async function request<T>(path: string, init: RequestInit, timeoutMs = REQUEST_T
       || path === "/api/categories"
       || path === "/api/translations"
     );
-    const response = await fetch(apiBase() + path, {
+    const response = await fetch(path, {
       credentials: "include",
       cache: publicGet ? "default" : "no-store",
       ...init,
@@ -154,7 +147,7 @@ export async function api<T>(
   if (path === "/api/store-closure" && onStorefront()) headers["x-kb-storefront"] = "1";
   if (opts.body !== undefined) headers["content-type"] = "application/json";
   if (opts.staff) headers["x-session-scope"] = "staff";
-  if (kitchenReaderId && opts.staff && method === "GET" && ["/api/orders", "/api/reservations"].includes(path)) {
+  if (kitchenReaderId && opts.staff && method === "GET" && path === "/api/orders/live") {
     headers["x-kitchen-reader"] = kitchenReaderId;
   }
   const epoch = customerEpoch;

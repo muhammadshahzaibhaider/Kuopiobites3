@@ -91,7 +91,7 @@ if (nodeEnv === "production" && !(isVercel ? isHttpsOrLocalhost(publicApiUrl) : 
 const cookieSameSite = (process.env.COOKIE_SAME_SITE || "lax").toLowerCase();
 if (!(["lax", "strict", "none"] as string[]).includes(cookieSameSite))
   throw new Error("COOKIE_SAME_SITE must be lax, strict, or none");
-const cookieSecure = bool("COOKIE_SECURE", nodeEnv === "production");
+const cookieSecure = nodeEnv === "production" || bool("COOKIE_SECURE", false);
 if (cookieSameSite === "none" && !cookieSecure)
   throw new Error("COOKIE_SAME_SITE=none requires COOKIE_SECURE=true");
 
@@ -123,6 +123,8 @@ export const CFG = {
        per-endpoint limits below. */
     apiWindowMs: positiveInt("API_RATE_WINDOW_MS", 15 * 60_000),
     apiMax: positiveInt("API_RATE_MAX", 600),
+    kitchenWindowMs: positiveInt("KITCHEN_RATE_WINDOW_MS", 60_000),
+    kitchenMax: positiveInt("KITCHEN_RATE_MAX", 120),
     authWindowMs: positiveInt("AUTH_RATE_WINDOW_MS", 60_000),
     authMax: positiveInt("AUTH_RATE_MAX", 10),
     loginWindowMs: positiveInt("LOGIN_RATE_WINDOW_MS", 15 * 60_000),

@@ -42,7 +42,7 @@ cd ../frontend
 npm ci
 node --experimental-strip-types --test src/admin/*.test.mjs src/lib/*.test.mjs
 npx playwright test scripts/catalogue.spec.mjs --workers=1
-NEXT_TELEMETRY_DISABLED=1 NEXT_PUBLIC_API_BASE_URL=http://127.0.0.1:49702 npm run build
+NEXT_TELEMETRY_DISABLED=1 npm run build
 npm run typecheck
 node scripts/test-maintenance.mjs
 node --experimental-strip-types scripts/test-order-workflows.mjs
