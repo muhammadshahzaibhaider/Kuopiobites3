@@ -166,6 +166,32 @@ export async function listActiveOrders(): Promise<Order[]> {
   }
 }
 
+let kitchenSnapshot: { revision: string; orders: Order[]; expiresAt: number } | undefined;
+let kitchenSnapshotRetryAt = 0;
+
+export async function listKitchenOrders(): Promise<Order[]> {
+  if (Date.now() < kitchenSnapshotRetryAt) return listActiveOrders();
+
+  const previous = kitchenSnapshot;
+  const revision = previous && previous.expiresAt > Date.now() ? previous.revision : null;
+  const { data, error } = await db.rpc("read_kitchen_order_snapshot", { p_revision: revision });
+  if (error?.code === "PGRST202" || error?.code === "42883") {
+    // An older database or a PostgREST schema reload can briefly lack the RPC.
+    kitchenSnapshotRetryAt = Date.now() + 60_000;
+    return listActiveOrders();
+  }
+  if (error) throw new Error(error.message);
+
+  const snapshot = data as { revision: string; orders: OrderRow[] | null } | null;
+  if (snapshot?.orders === null && previous?.revision === snapshot.revision) return previous.orders;
+  if (!snapshot || typeof snapshot.revision !== "string" || !Array.isArray(snapshot.orders)) {
+    throw new Error("kitchen.snapshotUnavailable");
+  }
+  const orders = snapshot.orders.map(toApiOrder);
+  kitchenSnapshot = { revision: snapshot.revision, orders, expiresAt: Date.now() + 300_000 };
+  return orders;
+}
+
 function historyQuery<Columns extends string>(filters: z.infer<typeof orderExportQuery>, columns: Columns, count?: "exact") {
   let query = db.from("orders").select(columns, { count }).or(excludeDemo);
   query = filters.mode === "refunds" ? query.eq("payment_status", "refunded") : query.in("payment_status", ["paid", "refunded"]);

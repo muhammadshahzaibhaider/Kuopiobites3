@@ -62,7 +62,7 @@ test("only an owner can change closure, and the public snapshot contains no staf
   assert.equal(snapshot.headers.get("cache-control"),"no-store");
   const { data } = await snapshot.json();
   assert.deepEqual(Object.keys(data).sort(), ["serverTime","until"]);
-  for (const role of ["kitchen","manager","owner"]) {
+  for (const role of ["kitchen","manager","unknown","owner"]) {
     const result = await fetch(origin+"/api/store-closure", { method:"PUT", headers:headers(role),
       body:JSON.stringify({ expected:until, change:{mode:"reopen"} }) });
     assert.equal(result.status,role === "owner" ? 200 : 403);

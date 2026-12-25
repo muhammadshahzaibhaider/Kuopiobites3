@@ -11,14 +11,14 @@ import { CFG } from "./config";
 import { authClient, codeFlowAuthClient, db as supabaseDb, logActivity } from "./supabase";
 import { getItem, listCategories, listItems, toDatabaseItem } from "./supabase-menu";
 import {
-  getOrder, helsinkiOrderRange, listActiveOrders, listCustomerOrders, listOrderExport,
+  getOrder, helsinkiOrderRange, listCustomerOrders, listKitchenOrders, listOrderExport,
   listOrderHistory, listOrders, orderExportQuery, orderHistoryQuery, readTodayOrderTotals,
 } from "./supabase-orders";
 import {
   claimFeedbackPrompt, eligibleFeedback, feedbackPageSchema, feedbackPromptSchema, feedbackSchema,
   readFeedback, submitFeedback,
 } from "./order-feedback";
-import { loadEditableSettings, readUserStreak, readWalkInClaims, saveSettings, writeUserStreak } from "./supabase-settings";
+import { loadEditableSettings, loadMenuToppings, readUserStreak, readWalkInClaims, saveSettings, writeUserStreak } from "./supabase-settings";
 import { sanitizeToppingGroups } from "./lib/v3";
 import {
   clearSessionCookies, currentAuth, customerRow, ensureCsrfCookie, ensureCustomerRow, issueCustomerSession, issueStaffSession,
@@ -241,29 +241,28 @@ app.get("/api/categories", wrap(async (_req, res) => ok(res, await listCategorie
 /* Item topping groups store a copy of the master topping list. Filter that copy
    against the current list on the way out, so a topping deleted from the master
    list can never reach a customer dialog even before the stored rows are healed. */
-function publicItem(item: MenuItem, settings: Settings): MenuItem {
+function publicItem(item: MenuItem, settings: Pick<Settings, "toppings">): MenuItem {
   const mods = sanitizeToppingGroups(settings, item.mods);
   return mods === item.mods ? item : { ...item, mods };
 }
 
 app.get("/api/items", wrap(async (req, res) => {
   const query = z.object({ cat: z.string().max(40).optional() }).strict().parse(req.query);
-  const settings = await loadSettings();
-  ok(res, (await listItems(query.cat)).map((item) => publicItem(item, settings)));
+  const [items, toppings] = await Promise.all([listItems(query.cat), loadMenuToppings()]);
+  ok(res, items.map((item) => publicItem(item, toppings)));
 }));
 
 app.get("/api/admin/items", requireStaff("manager"), wrap(async (req, res) => {
   const query = z.object({ includeArchived: z.enum(["true", "false"]).optional() }).strict().parse(req.query);
-  const settings = await loadSettings();
-  ok(res, (await listItems(undefined, query.includeArchived !== "false")).map((item) => publicItem(item, settings)));
+  const [items, toppings] = await Promise.all([listItems(undefined, query.includeArchived !== "false"), loadMenuToppings()]);
+  ok(res, items.map((item) => publicItem(item, toppings)));
 }));
 
 app.get("/api/items/:id", wrap(async (req, res) => {
     const id = paramId.parse(req.params.id);
     const item = await getItem(id);
     if (!item) return fail(res, 404, "item.notFound");
-    const settings = await loadSettings();
-    ok(res, publicItem(item, settings));
+    ok(res, publicItem(item, await loadMenuToppings()));
   }));
 
   app.get("/api/settings", wrap(async (req, res) => {
@@ -796,7 +795,7 @@ app.get("/api/orders", requireStaff("kitchen"), wrap((req, res) => kitchenRespon
 })));
 
 app.get("/api/orders/live", requireStaff("kitchen"), wrap((req, res) => kitchenResponse(req, res, async () =>
-  (await listActiveOrders()).map(withStatus),
+  (await listKitchenOrders()).map(withStatus),
 )));
 
 app.get("/api/orders/history", requireStaff("kitchen"), wrap(async (req, res) => {
@@ -1272,7 +1271,7 @@ app.post("/api/items", requireStaff("manager"), wrap(async (req, res) => {
   const parsed = menuItemSchema.parse(req.body) as MenuItem;
   /* Item topping groups are copies of the master list; strip anything the
      kitchen has since removed so a stale editor tab cannot resurrect it. */
-  const m: MenuItem = { ...parsed, mods: sanitizeToppingGroups(await loadSettings(), parsed.mods) };
+  const m: MenuItem = { ...parsed, mods: sanitizeToppingGroups(await loadMenuToppings(), parsed.mods) };
   const { data: last, error: readError } = await supabaseDb.from("menu_items").select("sort_order").eq("category_id", m.cat).order("sort_order", { ascending: false }).limit(1).maybeSingle();
   if (readError) throw readError;
   const { error } = await supabaseDb.from("menu_items").insert(toDatabaseItem(m, (last?.sort_order ?? -1) + 1));
@@ -1284,7 +1283,7 @@ app.post("/api/items", requireStaff("manager"), wrap(async (req, res) => {
 app.put("/api/items/:id", requireStaff("manager"), wrap(async (req, res) => {
   const id = paramId.parse(req.params.id);
   const parsed = menuItemSchema.parse({ ...req.body, id }) as MenuItem;
-  const m: MenuItem = { ...parsed, mods: sanitizeToppingGroups(await loadSettings(), parsed.mods) };
+  const m: MenuItem = { ...parsed, mods: sanitizeToppingGroups(await loadMenuToppings(), parsed.mods) };
   const { data: row, error: readError } = await supabaseDb.from("menu_items").select("sort_order").eq("id", id).maybeSingle();
   if (readError) throw readError;
   if (!row) return fail(res, 404, "item.notFound");
