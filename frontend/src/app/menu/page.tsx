@@ -1,6 +1,6 @@
 "use client";
 import { motion, useReducedMotion } from "framer-motion";
-import { Suspense, useEffect, useMemo, useState } from "react";
+import { Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useSearchParams } from "next/navigation";
 import ItemModal from "@/components/ItemModal";
 import OffersStrip from "@/components/OffersStrip";
@@ -14,6 +14,83 @@ import { MENU } from "@/lib/menu";
 import { useShop } from "@/lib/store";
 import { isCatOff, isItemOff, isPizzaItem, isPreorderItem, itemDeal, optionOff, pizzaIncluded, toppingLabel, trDesc, trLabel, trName } from "@/lib/v3";
 import type { MenuItem } from "@/lib/types";
+
+function CategoryRail({ children }: { children: ReactNode }) {
+  const { t } = useLang();
+  const reduce = useReducedMotion();
+  const rowRef = useRef<HTMLDivElement>(null);
+  const railRef = useRef<HTMLDivElement>(null);
+  const trackRef = useRef<HTMLDivElement>(null);
+  const [overflow, setOverflow] = useState(false);
+  const [canGoLeft, setCanGoLeft] = useState(false);
+  const [canGoRight, setCanGoRight] = useState(false);
+
+  useEffect(() => {
+    const row = rowRef.current;
+    const rail = railRef.current;
+    const track = trackRef.current;
+    if (!row || !rail || !track) return;
+
+    const update = () => {
+      // Measure against the whole row so the arrows cannot make themselves necessary.
+      setOverflow(track.offsetWidth > row.clientWidth + 1);
+      setCanGoLeft(rail.scrollLeft > 1);
+      setCanGoRight(rail.scrollWidth - rail.clientWidth - rail.scrollLeft > 1);
+    };
+    const resize = new ResizeObserver(update);
+    resize.observe(row);
+    resize.observe(rail);
+    resize.observe(track);
+    rail.addEventListener("scroll", update, { passive: true });
+    update();
+    return () => {
+      resize.disconnect();
+      rail.removeEventListener("scroll", update);
+    };
+  }, []);
+
+  const scroll = (direction: -1 | 1) => {
+    const rail = railRef.current;
+    if (rail) rail.scrollBy({ left: direction * rail.clientWidth * 0.75, behavior: reduce ? "instant" : "smooth" });
+  };
+  const arrowClass = cx(
+    "menu-category-arrow h-11 w-11 shrink-0 place-items-center rounded-full border border-cherry/30 text-xl text-cherry",
+    "transition hover:bg-cherry hover:text-cream aria-disabled:cursor-default aria-disabled:opacity-40",
+    "aria-disabled:hover:bg-transparent aria-disabled:hover:text-cherry",
+  );
+
+  return (
+    <div ref={rowRef} role="group" aria-label={t("menu.categories")} className="mt-3 flex items-center gap-2">
+      {overflow && (
+        <button
+          type="button"
+          className={arrowClass}
+          aria-label={t("menu.scrollCategoriesLeft")}
+          aria-controls="menu-category-list"
+          aria-disabled={!canGoLeft}
+          onClick={() => { if (canGoLeft) scroll(-1); }}
+        >
+          <span aria-hidden="true">←</span>
+        </button>
+      )}
+      <div id="menu-category-list" ref={railRef} className="no-scrollbar min-w-0 flex-1 overflow-x-auto">
+        <div ref={trackRef} className="flex w-max gap-2 p-1">{children}</div>
+      </div>
+      {overflow && (
+        <button
+          type="button"
+          className={arrowClass}
+          aria-label={t("menu.scrollCategoriesRight")}
+          aria-controls="menu-category-list"
+          aria-disabled={!canGoRight}
+          onClick={() => { if (canGoRight) scroll(1); }}
+        >
+          <span aria-hidden="true">→</span>
+        </button>
+      )}
+    </div>
+  );
+}
 
 function MenuInner() {
   const params = useSearchParams();
@@ -135,11 +212,13 @@ function MenuInner() {
             </span>
           </div>
           {!searching && (
-            <div className="no-scrollbar -mx-4 mt-3 flex gap-2 overflow-x-auto px-4 pb-1 sm:-mx-6 sm:px-6">
+            <CategoryRail>
               {cats.map((c) => (
                 <button
                   key={c.id}
+                  type="button"
                   onClick={() => setCat(c.id)}
+                  aria-pressed={cat === c.id}
                   className={cx(
                     "relative min-h-[44px] shrink-0 rounded-full px-4 text-sm font-black transition-colors",
                     cat === c.id ? "text-cream" : "text-cherry hover:text-gold-deep",
@@ -156,7 +235,7 @@ function MenuInner() {
                   <span className="relative">{catTitle(c.id)}</span>
                 </button>
               ))}
-            </div>
+            </CategoryRail>
           )}
         </div>
 

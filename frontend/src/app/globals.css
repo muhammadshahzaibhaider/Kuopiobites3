@@ -46,6 +46,19 @@
   .no-scrollbar::-webkit-scrollbar {
     display: none;
   }
+  .menu-category-arrow {
+    display: none;
+  }
+  @media (min-width: 48rem) and (hover: hover) and (pointer: fine) {
+    .menu-category-arrow {
+      display: grid;
+    }
+  }
+  @media (any-pointer: coarse) {
+    .menu-category-arrow {
+      display: none;
+    }
+  }
   .gold-rule {
     background: linear-gradient(90deg, transparent, #e9a219 18%, #e9a219 82%, transparent);
     height: 2px;
