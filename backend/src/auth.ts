@@ -4,6 +4,10 @@ import { CFG } from "./config";
 import { authClient, db } from "./supabase";
 
 export type Role = "owner" | "manager" | "kitchen";
+function isStaffRole(role: unknown): role is Role {
+  return role === "owner" || role === "manager" || role === "kitchen";
+}
+
 export interface TokenPayload {
   sub: string;
   scope: "customer" | "staff";
@@ -159,7 +163,8 @@ export async function customerRow(id: string) {
 export async function staffById(id: string) {
   const { data, error } = await db.from("staff_users").select("id, username, name, role, active").eq("id", id).maybeSingle();
   if (error) throw new Error(error.message);
-  return data?.active ? { ...data, role: data.role as Role } : undefined;
+  if (!data?.active || !isStaffRole(data.role)) return undefined;
+  return { ...data, role: data.role };
 }
 
 export async function requireCustomer(req: Request, res: Response, next: NextFunction): Promise<void> {
@@ -198,10 +203,10 @@ export async function staffRow(username: string) {
   const { data, error } = await db.from("staff_users")
     .select("id, username, name, role, active").ilike("username", username).maybeSingle();
   if (error) throw new Error(error.message);
-  if (!data?.active) return undefined;
+  if (!data?.active || !isStaffRole(data.role)) return undefined;
   const { data: authData, error: authError } = await db.auth.admin.getUserById(data.id);
   if (authError || !authData.user.email) return undefined;
-  return { ...data, email: authData.user.email, role: data.role as Role };
+  return { ...data, email: authData.user.email, role: data.role };
 }
 
 export function csrfCookie(req: Request): string | null {

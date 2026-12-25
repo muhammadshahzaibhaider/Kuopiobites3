@@ -33,11 +33,12 @@ before(() => {
  assert.equal(query("select has_table_privilege('anon','public.shop_settings','SELECT')"),"f");
  assert.equal(query("select has_table_privilege('authenticated','public.promotions','SELECT')"),"f");
  query("insert into auth.users(id,email) values ('11111111-1111-4111-8111-111111111111','fixture@example.invalid'); insert into public.staff_users(id,username,name,role) values ('11111111-1111-4111-8111-111111111111','fixture','fixture','kitchen'); insert into public.orders(id,customer_id,type,subtotal,vat,total,payment_status,contact_name) values ('role-test','11111111-1111-4111-8111-111111111111','pickup',10,0,10,'pending','fixture');");
- assert.throws(()=>query("set role authenticated; set request.jwt.claim.sub='11111111-1111-4111-8111-111111111111'; update public.orders set status='accepted' where id='role-test';"),/payment.notPaid/);
+ assert.throws(()=>query("set role authenticated; set request.jwt.claim.sub='11111111-1111-4111-8111-111111111111'; update public.orders set status='accepted' where id='role-test';"),/permission denied/);
+ assert.throws(()=>query("set role service_role; update public.orders set status='accepted' where id='role-test';"),/payment.notPaid/);
  query("update public.orders set payment_status='paid' where id='role-test'");
- query("set role authenticated; set request.jwt.claim.sub='11111111-1111-4111-8111-111111111111'; update public.orders set status='accepted' where id='role-test';");
+ query("set role service_role; update public.orders set status='accepted' where id='role-test';");
  query("update public.orders set payment_status='refunded' where id='role-test'");
- assert.throws(()=>query("set role authenticated; set request.jwt.claim.sub='11111111-1111-4111-8111-111111111111'; update public.orders set status='preparing' where id='role-test';"),/payment.notPaid/);
+ assert.throws(()=>query("set role service_role; update public.orders set status='preparing' where id='role-test';"),/payment.notPaid/);
  for (const id of ['11111111-1111-4111-8111-111111111111','22222222-2222-4222-8222-222222222222'])
    assert.throws(()=>query("set role authenticated; set request.jwt.claim.sub='"+id+"'; select extra from public.shop_settings"),/permission denied/);
  assert.throws(()=>query("set role anon; select extra from public.shop_settings"),/permission denied/);
@@ -85,6 +86,21 @@ before(() => {
  assert.equal(query("select to_char(closed_until at time zone 'Europe/Helsinki','HH24:MI') from public.shop_settings"),"10:00");
  query("update public.orders set payment_status='paid' where id='KB-full-schema'");
  assert.equal(query("select payment_status from public.orders where id='KB-full-schema'"),"paid");
+ const kitchenSnapshot = (revision = null) => JSON.parse(query("set role service_role; select public.read_kitchen_order_snapshot(" + quote(revision) + ")"));
+ const firstSnapshot = kitchenSnapshot();
+ assert.equal(firstSnapshot.orders.length, 1);
+ assert.equal(firstSnapshot.orders[0].order_items.length, 1);
+ assert.deepEqual(kitchenSnapshot(firstSnapshot.revision), { revision: firstSnapshot.revision, orders: null });
+ query("update public.order_items set note='Kitchen note' where order_id='KB-full-schema'");
+ const editedSnapshot = kitchenSnapshot(firstSnapshot.revision);
+ assert.notEqual(editedSnapshot.revision, firstSnapshot.revision);
+ assert.equal(editedSnapshot.orders[0].order_items[0].note, "Kitchen note");
+ query("update public.orders set status='cancelled' where id='KB-full-schema'");
+ assert.deepEqual(kitchenSnapshot(editedSnapshot.revision).orders, []);
+ for (const role of ["anon", "authenticated"]) {
+   assert.equal(query("select has_table_privilege(" + quote(role) + ", 'public.staff_users', 'SELECT,INSERT,UPDATE,DELETE')"), "f");
+   assert.equal(query("select has_function_privilege(" + quote(role) + ", 'public.read_kitchen_order_snapshot(text)', 'EXECUTE')"), "f");
+ }
  close(next,"reopen");
  assert.throws(()=>query("set role authenticated; select public.set_store_closure(null,'reopen')"),/permission denied/);
  query("update public.shop_settings set closed_until=now()-interval '1 second'");

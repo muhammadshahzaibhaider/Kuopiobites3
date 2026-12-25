@@ -51,6 +51,15 @@ type SettingsRow = {
   extra: Record<string, unknown>;
 };
 
+export async function loadMenuToppings(): Promise<Pick<Settings, "toppings">> {
+  const result = await db.from("shop_settings").select("topping_list:extra->toppingList").eq("id", true).single();
+  const settings = settingsRead(result, "shop_settings");
+  if (settings.topping_list != null) return { toppings: settings.topping_list as string[] };
+
+  const fallback = await db.from("toppings").select("name_fi").eq("active", true).order("sort_order");
+  return { toppings: settingsRead(fallback, "toppings").map((topping) => topping.name_fi) };
+}
+
 export async function loadSettings(options: { checkout?: boolean } = {}): Promise<Settings> {
   const [settingsResult, categoryResult, itemResult, toppingResult, offerResult, specialResult] = await Promise.all([
     db.from("shop_settings").select("*").eq("id", true).single(),
@@ -402,7 +411,7 @@ async function planSettings(settings: Settings, client: Pick<SupabaseClient, "fr
     /* Item topping groups copy the master list when they are created. When a
        topping is removed here, strip it from every item in the same write so
        the public menu can never show an ingredient the kitchen no longer has. */
-    const mods = sanitizeToppingGroups({ ...settings, offOptions }, item.mods ?? undefined);
+    const mods = sanitizeToppingGroups(settings, item.mods ?? undefined);
     const modsChanged = mods !== (item.mods ?? undefined);
     const available = !availability?.off;
     const soldOutOn = availability?.offToday ?? null;

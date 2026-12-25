@@ -6,7 +6,15 @@ const require = createRequire(import.meta.url);
 Object.assign(process.env, { VERCEL: "1", NODE_ENV: "test", SUPABASE_URL: "http://127.0.0.1:1", SUPABASE_SERVICE_ROLE_KEY: "fixture-only" });
 const { db } = require("../src/supabase.ts");
 let active = true, checks = 0, reads = 0;
+const revisions = [];
 db.auth.getUser = async (token) => { checks++; return {data: {user: {id: token === "other" ? "other" : "staff"}}}; };
+db.rpc = async (name, { p_revision }) => {
+  assert.equal(name, "read_kitchen_order_snapshot");
+  revisions.push(p_revision);
+  return { data: { revision: "live-revision", orders: p_revision === "live-revision" ? null : [
+    { id: "live", type: "pickup", status: "placed", payment_status: "paid", created_at: new Date().toISOString(), order_items: [] },
+  ] } };
+};
 db.from = (table) => {
   let id = "staff";
   const query = { select: () => query, eq: (_, value) => { id = value; return query; }, order: () => query,
@@ -17,10 +25,6 @@ db.from = (table) => {
 const orders = require("../src/supabase-orders.ts");
 require.cache[require.resolve("../src/supabase-orders.ts")].exports = {
   ...orders,
-  listActiveOrders: async () => {
-    reads++;
-    return [{ id: "live", paymentStatus: "paid", status: "placed" }];
-  },
   listOrderHistory: async (query) => {
     assert.equal(query.page, 2);
     assert.equal(query.limit, 12);
@@ -50,6 +54,9 @@ test("live snapshots and paged history use separate staff-only routes", async ()
   const reader = liveResponse.body.pipeThrough(new TextDecoderStream()).getReader();
   assert.deepEqual(JSON.parse((await reader.read()).value).data.map(order => order.id), ["live"]);
   await reader.cancel();
+  const unchanged = await fetch(origin + "/api/orders/live", { headers: { ...headers, accept: "application/json" } });
+  assert.deepEqual((await unchanged.json()).data.map(order => order.id), ["live"]);
+  assert.deepEqual(revisions, [null, "live-revision"]);
   const response = await fetch(history, { headers });
   assert.match(response.headers.get("content-type"), /application\/json/);
   assert.equal(response.headers.get("cache-control"), "no-store");

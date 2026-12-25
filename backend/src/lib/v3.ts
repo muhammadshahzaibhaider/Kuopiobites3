@@ -171,7 +171,7 @@ export function visibleToppingOptions(s: Settings, group: ModGroup): ModGroup["o
  * (Fantasia 3 / 4 / 5 täytettä). Lowering a tier here because the list is
  * temporarily short would permanently damage the menu.
  */
-export function sanitizeToppingGroups(s: Settings, mods: ModGroup[] | undefined): ModGroup[] | undefined {
+export function sanitizeToppingGroups(s: Pick<Settings, "toppings">, mods: ModGroup[] | undefined): ModGroup[] | undefined {
   /* Rows written before the jsonb array check existed (or by hand) can hold a
      non-array / option-less group; leave those untouched instead of letting one
      malformed row abort every settings save. */
