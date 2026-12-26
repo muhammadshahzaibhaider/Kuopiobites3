@@ -29,6 +29,7 @@ import { effectiveItems, loadSettings, orderStatus, priceCart, priceLines, inclu
 import { publicWebsiteNotice, readWebsiteNotice, saveWebsiteNotice, websiteNoticeSaveSchema } from "./website-notice";
 import { applyPaidOrder, pendingWalkInClaim, qualifiesForStreakStamp, streakFreeAmount } from "./streak";
 import { openInfo, slotsFor } from "./lib/hours";
+import { routingAddress } from "./delivery";
 import { checkoutFingerprint } from "./checkout-attempt";
 import type { CartLine, MenuItem, Order, Reservation, Settings, User } from "./lib/types";
 import {
@@ -569,7 +570,7 @@ app.post("/api/uploads", uploadLimiter, requireStaff("manager"), express.raw({
 function validateDeliveryAddress(type: "pickup" | "delivery", address?: string): void {
   if (type !== "delivery") return;
   if (!address || address.length > 200) throw new Error("order.addressRequired");
-  const postcode = address.match(/\b(\d{5})\b/)?.[1];
+  const postcode = routingAddress(address).match(/\b(\d{5})\b/)?.[1];
   if (!postcode || !postcode.startsWith("70")) throw new Error("order.postcode");
 }
 
