@@ -39,8 +39,10 @@ export function expectedUnitPrice(s: Settings, items: MenuItem[], line: CartLine
     const builderItem = m.cat === "fantasia" || m.cat === "pannu" || Boolean(m.mods?.some((group) => group.id === "top"));
     if (Boolean(line.pizza.builder) !== builderItem) throw new Error("validation.invalidPizzaMode");
     const toppingSet = new Set(s.toppings);
+    const ownToppings = !builderItem ? m.mods?.find(group => group.id === "topping") : undefined;
     for (const e of line.pizza.extras) {
       if (!toppingSet.has(e.label) || optionOff(s, "topping", e.label)) throw new Error("avail.unavailable");
+      if (ownToppings && !ownToppings.options.some(option => option.label === e.label)) throw new Error("validation.invalidOption");
     }
     return line.pizza.builder
       ? builderUnitPrice(m, vi, line.pizza.extras.reduce((a, e) => a + e.count, 0))

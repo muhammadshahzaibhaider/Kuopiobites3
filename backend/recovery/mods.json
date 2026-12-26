@@ -1,0 +1,194 @@
+[
+  {
+    "id": "topping",
+    "max": 30,
+    "min": 0,
+    "name": "Toppings",
+    "type": "multi",
+    "nameEn": "Toppings",
+    "nameFi": "Täytteet",
+    "options": [
+      {
+        "label": "jauheliha",
+        "price": 0,
+        "labelEn": "jauheliha",
+        "labelFi": "jauheliha"
+      },
+      {
+        "label": "salami",
+        "price": 0,
+        "labelEn": "salami",
+        "labelFi": "salami"
+      },
+      {
+        "label": "kinkku",
+        "price": 0,
+        "labelEn": "kinkku",
+        "labelFi": "kinkku"
+      },
+      {
+        "label": "ananas",
+        "price": 0,
+        "labelEn": "ananas",
+        "labelFi": "ananas"
+      },
+      {
+        "label": "tonnikala",
+        "price": 0,
+        "labelEn": "tonnikala",
+        "labelFi": "tonnikala"
+      },
+      {
+        "label": "herkkusieni",
+        "price": 0,
+        "labelEn": "herkkusieni",
+        "labelFi": "herkkusieni"
+      },
+      {
+        "label": "pepperoni",
+        "price": 0,
+        "labelEn": "pepperoni",
+        "labelFi": "pepperoni"
+      },
+      {
+        "label": "pepperonil",
+        "price": 0,
+        "labelEn": "pepperonil",
+        "labelFi": "pepperonil"
+      },
+      {
+        "label": "sipuli",
+        "price": 0,
+        "labelEn": "sipuli",
+        "labelFi": "sipuli"
+      },
+      {
+        "label": "aurajuusto",
+        "price": 0,
+        "labelEn": "aurajuusto",
+        "labelFi": "aurajuusto"
+      },
+      {
+        "label": "katkarapu",
+        "price": 0,
+        "labelEn": "katkarapu",
+        "labelFi": "katkarapu"
+      },
+      {
+        "label": "simpukka",
+        "price": 0,
+        "labelEn": "simpukka",
+        "labelFi": "simpukka"
+      },
+      {
+        "label": "paprika",
+        "price": 0,
+        "labelEn": "paprika",
+        "labelFi": "paprika"
+      },
+      {
+        "label": "oliivi",
+        "price": 0,
+        "labelEn": "oliivi",
+        "labelFi": "oliivi"
+      },
+      {
+        "label": "kana",
+        "price": 0,
+        "labelEn": "kana",
+        "labelFi": "kana"
+      },
+      {
+        "label": "tomaatti",
+        "price": 0,
+        "labelEn": "tomaatti",
+        "labelFi": "tomaatti"
+      },
+      {
+        "label": "fetajuusto",
+        "price": 0,
+        "labelEn": "fetajuusto",
+        "labelFi": "fetajuusto"
+      },
+      {
+        "label": "kebab",
+        "price": 0,
+        "labelEn": "kebab",
+        "labelFi": "kebab"
+      },
+      {
+        "label": "kanakebab",
+        "price": 0,
+        "labelEn": "kanakebab",
+        "labelFi": "kanakebab"
+      },
+      {
+        "label": "jalapeno",
+        "price": 0,
+        "labelEn": "jalapeno",
+        "labelFi": "jalapeno"
+      },
+      {
+        "label": "majoneesi",
+        "price": 0,
+        "labelEn": "majoneesi",
+        "labelFi": "majoneesi"
+      },
+      {
+        "label": "BBQ",
+        "price": 0,
+        "labelEn": "BBQ",
+        "labelFi": "BBQ"
+      },
+      {
+        "label": "pekoni",
+        "price": 0,
+        "labelEn": "pekoni",
+        "labelFi": "pekoni"
+      },
+      {
+        "label": "valkosipulimajoneesi",
+        "price": 0,
+        "labelEn": "valkosipulimajoneesi",
+        "labelFi": "valkosipulimajoneesi"
+      },
+      {
+        "label": "cheddarjuustod",
+        "price": 0,
+        "labelEn": "cheddarjuustod",
+        "labelFi": "cheddarjuustod"
+      },
+      {
+        "label": "cheddarjuustok",
+        "price": 0,
+        "labelEn": "cheddarjuustok",
+        "labelFi": "cheddarjuustok"
+      },
+      {
+        "label": "cheddarjuustos",
+        "price": 0,
+        "labelEn": "cheddarjuustos",
+        "labelFi": "cheddarjuustos"
+      },
+      {
+        "label": "cheddarjuusto",
+        "price": 0,
+        "labelEn": "cheddarjuusto",
+        "labelFi": "cheddarjuusto"
+      },
+      {
+        "label": "cheddarjuust",
+        "price": 0,
+        "labelEn": "cheddarjuust",
+        "labelFi": "cheddarjuust"
+      },
+      {
+        "label": "cheddarjuustof",
+        "price": 0,
+        "labelEn": "cheddarjuustof",
+        "labelFi": "cheddarjuustof"
+      }
+    ],
+    "required": false
+  }
+]
