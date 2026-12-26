@@ -38,6 +38,18 @@ test("restore and undo preserve unrelated settings and reject conflicts", { skip
   }).trim();
   const undo = "SET LOCAL kb.zones = 'undo';" + repair;
   const read = "SELECT extra FROM pg_temp.shop_settings;";
+  const trigger = `
+    CREATE FUNCTION pg_temp.fill_private_keys() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN
+      NEW.extra := '{"orderStreaks":{},"orderStreakClaims":[]}'::jsonb || NEW.extra;
+      RETURN NEW;
+    END $$;
+    CREATE TRIGGER fill_private_keys BEFORE UPDATE OF extra ON pg_temp.shop_settings
+      FOR EACH ROW EXECUTE FUNCTION pg_temp.fill_private_keys();`;
+  assert.throws(() => run(trigger + repair), /Reconcile private settings first/);
+  const reconciled = {keep:true,orderStreaks:{fixture:{count:3}},orderStreakClaims:[]};
+  const seed = "UPDATE pg_temp.shop_settings SET extra='" + JSON.stringify(reconciled) + "';";
+  assert.deepEqual(JSON.parse(run(trigger + seed + repair + undo + read)), reconciled);
   const rows = run(repair + read + undo + read).split("\n").map(x => JSON.parse(x));
   assert.deepEqual(rows, [{keep:true,deliveryRules:rules}, {keep:true}]);
   assert.throws(() => run(repair + repair), /Existing rules/);

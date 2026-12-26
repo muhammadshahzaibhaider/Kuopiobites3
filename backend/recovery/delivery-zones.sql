@@ -1,6 +1,8 @@
 -- Isolated recovery rehearsal only. Outside automatic migrations.
 -- In a restored kuopio_test database, BEGIN and SET LOCAL kb.zones = 'restore'
 -- or 'undo', include this file, verify settings, then ROLLBACK the rehearsal.
+-- Reconcile private reward state first. The settings trigger fills missing
+-- private keys on update. Abort the whole statement if any other field changes.
 DO $repair$
 DECLARE
   mode text := current_setting('kb.zones', true);
@@ -16,6 +18,7 @@ DECLARE
     {"id":"delivery-mw9fh0hep0s","fee":10,"name":"New delivery zone","active":true,"maxDistanceKm":20,"minDistanceKm":18.1}
   ]';
   previous jsonb;
+  expected jsonb;
 BEGIN
   IF current_database() <> 'kuopio_test' OR mode IS NULL OR mode NOT IN ('restore','undo') THEN
     RAISE EXCEPTION 'Expected isolated kuopio_test and an explicit zones operation';
@@ -27,13 +30,15 @@ BEGIN
   END IF;
   IF mode = 'restore' THEN
     IF previous ? 'deliveryRules' THEN RAISE EXCEPTION 'Existing rules require review'; END IF;
-    UPDATE public.shop_settings SET extra = jsonb_set(previous, '{deliveryRules}', zones),
-      updated_at = clock_timestamp() WHERE id IS TRUE;
+    expected := jsonb_set(previous, '{deliveryRules}', zones);
   ELSE
     IF previous->'deliveryRules' IS DISTINCT FROM zones THEN RAISE EXCEPTION 'Rules have changed'; END IF;
-    UPDATE public.shop_settings SET extra = previous - 'deliveryRules',
-      updated_at = clock_timestamp() WHERE id IS TRUE;
+    expected := previous - 'deliveryRules';
   END IF;
+  UPDATE public.shop_settings SET extra = expected, updated_at = clock_timestamp() WHERE id IS TRUE;
   IF NOT FOUND THEN RAISE EXCEPTION 'Settings update suppressed'; END IF;
+  IF (SELECT extra FROM public.shop_settings WHERE id IS TRUE) IS DISTINCT FROM expected THEN
+    RAISE EXCEPTION 'Settings trigger changed additional fields. Reconcile private settings first';
+  END IF;
 END
 $repair$;
