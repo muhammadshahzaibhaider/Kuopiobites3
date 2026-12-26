@@ -27,6 +27,7 @@ try {
   let mode="", imports=0, checkouts=0;
   let signedIn = false, rows = [], writes = 0, fail = false, quotes = 0;
   let splitAccounts = false, activeUser = user;
+  let deliveryKm;
   let favoriteGate;
   const accountRows = new Map();
   await page.context().route("**/*", async route => {
@@ -71,6 +72,8 @@ try {
         }
         const lines = req.postDataJSON().lines.map(line => line.pizza?.builder ? { ...line, unitPrice:14 } : line);
         const total = lines.reduce((s,l)=>s+l.unitPrice*l.qty,0);
+        if (req.postDataJSON().type === "delivery")
+          return send({lines,total,subtotal:total,deliveryDistanceKm:deliveryKm,deliveryFee:0,vat:1,invalidCount:0});
         return send({lines,total,subtotal:total,deliveryFee:0,vat:1,invalidCount:0});
       }
       case "/api/cart/lines": {
@@ -350,6 +353,25 @@ try {
   await button("Check again").click();
   await page.locator('button[aria-disabled=false]').filter({hasText:"Pay securely"}).waitFor();
   assert.equal(checkouts,0);
+  await button(/🛵 Delivery/).click();
+  const addressBox = page.getByPlaceholder(/Street, number/);
+  const apartment = "Testikatu 2 A 17, 70 100 Kuopio";
+  await addressBox.fill(apartment);
+  await page.getByText(/We could not verify that address/).waitFor();
+  assert.ok(await pay.isDisabled());
+  deliveryKm = 6;
+  await button("Check again").click();
+  await page.getByText(/Approx. driving distance: 6.0 km/).waitFor();
+  assert.ok(await pay.isEnabled());
+  assert.equal(await addressBox.inputValue(), apartment);
+  deliveryKm = 6.1;
+  await addressBox.fill("Testikatu 4, 70100 Kuopio");
+  await page.getByText(/outside our current delivery radius/).first().waitFor();
+  assert.ok(await pay.isDisabled());
+  await button(/🥡 Pickup/).click();
+  await page.locator('button[aria-disabled=false]').filter({hasText:"Pay securely"}).waitFor();
+  assert.equal(checkouts,0);
+  console.log("PASS unverified delivery blocks payment, retry retains apartment, radius and pickup switching");
   const checkoutResponse=page.waitForResponse("**/api/checkout/session");
   const checkout=page.waitForRequest("**/api/checkout/session");
   await pay.evaluate(b=>{ b.click(); b.click(); });
@@ -364,8 +386,13 @@ try {
   await page.goto(origin+"/menu?cat=pizza2");
   await button(/Open cart, 2 items/).waitFor();
   mode="expired";
+  // Optimistic quantity changes hide the old count before the write arrives.
+  // Keep this fixture expired until the rejected write actually gates the UI.
+  const deniedWrite = page.waitForResponse(r => r.url() === origin + "/api/cart/lines" &&
+    r.request().method() === "POST");
   await add("expired");
-  await button(/Open cart, 2 items/).waitFor({state:"hidden"});
+  assert.equal((await deniedWrite).status(), 401);
+  await button("Cart – log in to use it").waitFor();
   assert.equal(await page.getByText("Added to cart",{exact:true}).count(),0);
   console.log("PASS expired session clears cart without false confirmation");
 
