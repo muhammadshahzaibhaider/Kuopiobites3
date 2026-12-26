@@ -318,8 +318,13 @@ export function MenuImage({
 }) {
   const { settings } = useShop();
   const { t } = useLang();
-  const [failed, setFailed] = useState(false);
-  const src = resolveImageSrc(srcOverride ?? settings.itemImages[item.id]?.src ?? item.imageUrl) ?? itemImagePath(item);
+  const bundled = itemImagePath(item);
+  const preferred = resolveImageSrc(srcOverride ?? settings.itemImages[item.id]?.src ?? item.imageUrl) ?? bundled;
+  const [failure, setFailure] = useState<{ source: string; exhausted: boolean } | null>(null);
+  // Try the bundled dish photo once if an uploaded photo is unavailable.
+  const src = failure?.source === preferred ? bundled : preferred;
+  const failed = failure?.source === preferred && failure.exhausted;
+  const onImageError = () => setFailure({ source: preferred, exhausted: src === bundled });
   const external = /^(?:https?:\/\/|data:|blob:)/i.test(src);
   const icon = CATEGORY_ICON[CATEGORY_SLUG[item.cat] ?? ""] ?? "🍽";
   /* Callers that pass their own width/height (thumbnails, sheets, carousels)
@@ -336,7 +341,7 @@ export function MenuImage({
         </div>
       ) : external ? (
         // eslint-disable-next-line @next/next/no-img-element
-        <img src={src} alt={item.name} loading="lazy" onError={() => setFailed(true)} className="h-full w-full object-cover" />
+        <img src={src} alt={item.name} loading="lazy" onError={onImageError} className="h-full w-full object-cover" />
       ) : (
         <Image
           src={src}
@@ -347,7 +352,7 @@ export function MenuImage({
           loading="lazy"
           placeholder="blur"
           blurDataURL={BLUR_SVG}
-          onError={() => setFailed(true)}
+          onError={onImageError}
           className="h-full w-full object-cover"
         />
       )}

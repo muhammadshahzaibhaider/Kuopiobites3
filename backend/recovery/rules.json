@@ -1,0 +1,74 @@
+[
+  {
+    "id": "delivery-mvlaeivp7n9",
+    "fee": 0,
+    "name": "New delivery zone",
+    "active": true,
+    "maxDistanceKm": 6,
+    "minDistanceKm": 0
+  },
+  {
+    "id": "delivery-mvcloukmisj",
+    "fee": 2,
+    "name": "New delivery zone",
+    "active": false,
+    "maxDistanceKm": 4,
+    "minDistanceKm": 3.1
+  },
+  {
+    "id": "delivery-mvlaii30c7e",
+    "fee": 3.5,
+    "name": "New delivery zone",
+    "active": false,
+    "maxDistanceKm": 6,
+    "minDistanceKm": 4.1
+  },
+  {
+    "id": "delivery-mvlak7wbhjz",
+    "fee": 5,
+    "name": "New delivery zone",
+    "active": true,
+    "maxDistanceKm": 8,
+    "minDistanceKm": 6.1
+  },
+  {
+    "id": "delivery-mw9fd6t22jz",
+    "fee": 6,
+    "name": "New delivery zone",
+    "active": true,
+    "maxDistanceKm": 10,
+    "minDistanceKm": 8.1
+  },
+  {
+    "id": "delivery-mw9feq1rnr8",
+    "fee": 7,
+    "name": "New delivery zone",
+    "active": true,
+    "maxDistanceKm": 13,
+    "minDistanceKm": 10.1
+  },
+  {
+    "id": "delivery-mw9ffhs8f73",
+    "fee": 8,
+    "name": "New delivery zone",
+    "active": true,
+    "maxDistanceKm": 15,
+    "minDistanceKm": 13.1
+  },
+  {
+    "id": "delivery-mw9fgfx5kbe",
+    "fee": 9,
+    "name": "New delivery zone",
+    "active": true,
+    "maxDistanceKm": 18,
+    "minDistanceKm": 15.1
+  },
+  {
+    "id": "delivery-mw9fh0hep0s",
+    "fee": 10,
+    "name": "New delivery zone",
+    "active": true,
+    "maxDistanceKm": 20,
+    "minDistanceKm": 18.1
+  }
+]

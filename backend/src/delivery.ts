@@ -10,15 +10,27 @@ export const SHOP_LNG = 27.6451;
 /** Straight-line km underestimates city driving; a modest factor matches typical Kuopio roads. */
 const DRIVING_FACTOR = 1.3;
 
+// Match the storefront postcode format. Keep the saved courier address unchanged.
+export function routingAddress(address: string): string {
+  const trimmed = address.trim();
+  // In street-first addresses "70 123" can be a building and apartment.
+  // Normalize the final spaced postcode, leaving earlier numeric pairs intact.
+  const postal = /\b\d{5}\b/.test(trimmed) ? trimmed : trimmed.replace(/\b70\s(\d{3})\b(?![\s\S]*\b70\s\d{3}\b)/, "70$1");
+  // Route to the street number. Only remove explicit unit markers directly
+  // before a Kuopio postcode. The order itself retains the original address.
+  return postal.replace(/(\b\d{1,4}[a-z]?)\s+(?:[a-z]|as\.?)\s*\d{1,4}\s*,?\s+(?=70\d{3}\b)/i, "$1, ");
+}
+
 /**
  * Returns driving distance in km.
  * Prefers Google Distance Matrix when DELIVERY_DISTANCE_API_KEY is set;
  * otherwise geocodes with OpenStreetMap (no extra env) and estimates driving km.
  */
 export async function resolveDeliveryDistanceKm(address: string | undefined): Promise<number | undefined> {
-  const normalized = address?.trim();
+  const normalized = routingAddress(address ?? "");
   if (!normalized || normalized.length > 200) return undefined;
-  if (!/\b70\d{3}\b/.test(normalized)) return undefined;
+  const codes = normalized.match(/\b\d{5}\b/g);
+  if (!codes || codes.length !== 1 || !codes[0].startsWith("70")) return undefined;
 
   const cacheKey = createHash("sha256").update(normalized.toLocaleLowerCase("fi-FI")).digest("hex");
   const cached = distanceCache.get(cacheKey);
@@ -32,7 +44,9 @@ export async function resolveDeliveryDistanceKm(address: string | undefined): Pr
   const km = googleKey
     ? await googleDrivingKm(normalized, googleKey)
     : await osmDrivingKm(normalized);
-  distanceCache.set(cacheKey, { expiresAt: Date.now() + DISTANCE_CACHE_TTL_MS, km: km ?? null });
+  // Avoid hammering a failed provider, but allow a prompt retry after a transient outage.
+  const ttl = km === undefined ? 5_000 : DISTANCE_CACHE_TTL_MS;
+  distanceCache.set(cacheKey, { expiresAt: Date.now() + ttl, km: km ?? null });
   return km;
 }
 
@@ -75,10 +89,14 @@ async function osmDrivingKm(address: string): Promise<number | undefined> {
       headers: { Accept: "application/json", "User-Agent": "KuopioBites/1.0 (delivery-distance)" },
     });
     if (!response.ok) return undefined;
-    const json = await response.json() as Array<{ lat?: string; lon?: string }>;
-    const lat = Number(json[0]?.lat);
-    const lon = Number(json[0]?.lon);
-    if (!Number.isFinite(lat) || !Number.isFinite(lon)) return undefined;
+    const json = await response.json() as Array<{ lat?: string | number; lon?: string | number }>;
+    const point = json[0];
+    const coordinate = (value: unknown) => typeof value === "number" ||
+      (typeof value === "string" && value.trim() !== "");
+    if (!coordinate(point?.lat) || !coordinate(point?.lon)) return undefined;
+    const lat = Number(point.lat);
+    const lon = Number(point.lon);
+    if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) return undefined;
     return drivingKmFromShop(lat, lon);
   } catch {
     return undefined;

@@ -23,7 +23,10 @@ export default function OrderPage() {
   const { cart, cartSubtotal, settings, settingsReady, user, setQty, removeLine, syncCart, startCheckout, toast, updateUser, priceCart, serverPricing: latestPricing, invalidatePricing } = shop;
 
   const [type, setType] = useState<"pickup" | "delivery">("pickup");
-  const [address, setAddress] = useState("");
+  const [draftAddress, setDraftAddress] = useState<{ owner?: string; value: string } | null>(null);
+  const address = type !== "delivery" ? "" : draftAddress && draftAddress.owner === user?.id
+    ? draftAddress.value : user?.addresses?.find(item => item.trim()) ?? "";
+  const setAddress = (value: string) => setDraftAddress({ owner: user?.id, value });
   const [note, setNote] = useState("");
   const [phone, setPhone] = useState(user?.phone ?? "");
   const [paying, setPaying] = useState(false);
@@ -86,12 +89,6 @@ export default function OrderPage() {
     return () => { live = false; };
   }, [user, settings.orderStreak?.enabled]);
   useEffect(() => {
-    if (type !== "delivery" || address.trim()) return;
-    const saved = user?.addresses?.find((item) => item.trim());
-    if (saved) setAddress(saved);
-  }, [type, user?.addresses, address]);
-
-  useEffect(() => {
     invalidatePricing();
     if (shop.cartBusy || shop.cartOffline || shop.review) return;
     const timer = window.setTimeout(() => { void priceCart(type, code || undefined, address || undefined, lang, reward); }, 350);
@@ -102,8 +99,15 @@ export default function OrderPage() {
   const postalOk = type !== "delivery" || kuopioPostcode;
   const deliveryTotal = serverPricing?.total ?? localTotal;
   const minOk = type !== "delivery" || deliveryTotal >= settings.minOrder;
+  const minimumMessage = t("order.deliveryMinimum")
+    .replace("{minimum}", eur(settings.minOrder))
+    .replace("{remaining}", eur(Math.max(0, settings.minOrder - deliveryTotal)));
   const coverageKm = deliveryCoverageKm(settings);
-  const tooFar = type === "delivery" && serverPricing?.deliveryDistanceKm !== undefined && coverageKm > 0 && serverPricing.deliveryDistanceKm > coverageKm;
+  const distance = serverPricing?.deliveryDistanceKm;
+  const validDistance = typeof distance === "number" && Number.isFinite(distance) && distance >= 0;
+  const unverified = type === "delivery" && postalOk && coverageKm > 0 &&
+    !!serverPricing && !validDistance;
+  const tooFar = type === "delivery" && validDistance && coverageKm > 0 && distance > coverageKm;
   const phoneDigits = phone.replace(/\D/g, "").length;
   const phoneOk = phoneDigits >= 9;
   const invalidCount = serverPricing?.invalidCount ?? 0;
@@ -122,8 +126,9 @@ export default function OrderPage() {
     if (!phoneOk) reasons.push(t("order.needPhone"));
     if (type === "delivery" && !address.trim()) reasons.push(t("order.needAddress"));
     else if (!postalOk) reasons.push(t("order.needPostcode"));
-    if (!minOk) reasons.push(`Delivery minimum is ${eur(settings.minOrder)} — add ${eur(Math.max(0, settings.minOrder - deliveryTotal))} more.`);
+    if (!minOk) reasons.push(minimumMessage);
     if (type === "delivery" && !deliveryOn) reasons.push(t("order.deliveryOff"));
+    if (unverified) reasons.push(t("order.deliveryUnverified"));
     if (tooFar) reasons.push(t("order.deliveryRadius"));
     if (closed) reasons.push(t("order.temporarilyClosed"));
     else if (!(open.open || !!scheduled)) reasons.push(t("order.closedNote"));
@@ -131,7 +136,7 @@ export default function OrderPage() {
     if (invalidCount > 0) reasons.push(t("cart.issuesBlock"));
     if (preErr) reasons.push(t(preErr));
     return reasons;
-  }, [hoursReady, user, phoneOk, type, address, postalOk, minOk, settings.minOrder, deliveryTotal, tooFar, deliveryOn, closed, open.open, scheduled, unavailable, invalidCount, preErr, t]);
+  }, [hoursReady, user, phoneOk, type, address, postalOk, minOk, minimumMessage, unverified, tooFar, deliveryOn, closed, open.open, scheduled, unavailable, invalidCount, preErr, t]);
   const canPay = !!serverPricing && !shop.cartOffline && !shop.review && !shop.cartBusy && hoursReady && payBlockers.length === 0 && !paying && cart.length > 0;
 
   const pay = async () => {
@@ -143,7 +148,8 @@ export default function OrderPage() {
     submitting.current = true;
     setPaying(true);
     try {
-    if (type === "delivery" && !user.addresses.includes(address)) {
+    // An order allows 200 characters. The profile stores six addresses of up to 160.
+    if (type === "delivery" && address.length <= 160 && user.addresses.length < 6 && !user.addresses.includes(address)) {
       await updateUser({ addresses: [...user.addresses, address] });
     }
     const digits = (phone || "").replace(/\D/g, "");
@@ -306,22 +312,23 @@ export default function OrderPage() {
                   <textarea
                     rows={2}
                     className="min-h-[64px] w-full rounded-2xl border border-cherry/20 bg-cream px-4 py-3 text-sm font-bold"
-                    placeholder="Street, number, postal code (70xxx), city"
+                    placeholder={t("order.addressPlaceholder")}
+                    maxLength={200}
                     value={address}
                     onChange={(e) => setAddress(e.target.value)}
                   />
                   {!postalOk && address.trim() !== "" && (
                     <p className="text-xs font-bold text-cherry-bright">
-                      We deliver within ~{coverageKm} km of Kuopio centre (postal codes 70xxx).
+                      {t("order.needPostcode")}
                     </p>
                   )}
-                  {serverPricing?.deliveryDistanceKm !== undefined && (
-                    <p className="text-xs font-bold text-cherry/60">{t("order.drivingDistance")}: {serverPricing.deliveryDistanceKm.toFixed(1)} km</p>
+                  {validDistance && (
+                    <p className="text-xs font-bold text-cherry/60">{t("order.drivingDistance")}: {distance.toFixed(1)} km</p>
                   )}
                   {tooFar && <p className="text-xs font-black text-cherry-bright">{t("order.deliveryRadius")}</p>}
                   {!minOk && (
                     <p className="text-xs font-bold text-cherry-bright">
-                      Delivery minimum is {eur(settings.minOrder)} — add {eur(settings.minOrder - cartSubtotal)} more.
+                      {minimumMessage}
                     </p>
                   )}
                   <input
@@ -416,6 +423,9 @@ export default function OrderPage() {
             <ul className="mt-4 space-y-1 rounded-xl bg-brick/10 p-3 text-xs font-black text-brick">
               {payBlockers.map((reason) => <li key={reason}>{reason}</li>)}
             </ul>
+          )}
+          {unverified && (
+            <button type="button" className="min-h-11 underline" onClick={() => setRetry(n => n + 1)}>{t("cart.retry")}</button>
           )}
           {!serverPricing && (
             <div role="status" className="mt-3 text-sm font-bold">
