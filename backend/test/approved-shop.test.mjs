@@ -38,7 +38,7 @@ test('delivery quote and order validation agree on prices, cutoff, outage and pi
   const dest=url.searchParams.get('destinations');
   const meters=parseInt(dest.split(' ')[1],10)*100;
   if(!meters || !dest.endsWith(', 70100 Kuopio') || dest.includes(' A 17'))return new Response(null,{status:503});
-  return Response.json({status:'OK',rows:[{elements:[{status:'OK',distance:{value:meters}}]}]});
+  return Response.json({status:'OK',origin_addresses:['Jalkasenkatu 7, 70820 Kuopio, Finland'],destination_addresses:[dest],rows:[{elements:[{status:'OK',distance:{value:meters}}]}]});
  });
  const {priceLines,validateOrder}=await import('../src/logic.ts');
  const lines=[{key:'pizza',itemId:item.id,variantLabel:'Perhe',qty:1,options:[],unitPrice:1,
