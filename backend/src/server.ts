@@ -352,13 +352,20 @@ app.get("/api/settings/website-notice", wrap(async (_req, res) => {
       password: b.pass,
       options: { data: { name: b.name, phone: b.phone ?? null }, emailRedirectTo: `${CFG.publicWebUrl}/auth/confirm` },
     });
-    if (error || !data.user) return fail(res, error?.code === "user_already_exists" ? 409 : 400, error?.code === "user_already_exists" ? "auth.emailInUse" : "auth.register");
-    if (data.session) issueCustomerSession(res, data.session.access_token, data.session.refresh_token);
+    // Supabase can mask an existing address as an unconfirmed signup.
+    // Neither outcome authorizes a profile read or an automatic password reset.
+    if (error?.code === "user_already_exists" || error?.code === "email_exists") {
+      return ok(res, { needsConfirmation: true }, 201);
+    }
+    if ((error?.status ?? 0) >= 500) return fail(res, 503, "auth.unavailable");
+    if (error || !data.user) return fail(res, 400, "auth.register");
+    if (!data.session) return ok(res, { needsConfirmation: true }, 201);
+    issueCustomerSession(res, data.session.access_token, data.session.refresh_token);
     const profile = await customerRow(data.user.id);
     const user = profile ? publicUser(profile) : {
       id: data.user.id, name: b.name, email: b.email, phone: b.phone ?? "", addresses: [], marketing: false, createdAt: Date.now(),
     };
-    ok(res, { user, needsConfirmation: !data.session }, 201);
+    ok(res, { user, needsConfirmation: false }, 201);
   }));
 
   async function verifyLogin(scope: "customer" | "staff", identifier: string, password: string, ip: string) {
@@ -370,6 +377,10 @@ app.get("/api/settings/website-notice", wrap(async (_req, res) => {
       email: email ?? "missing-user@example.invalid",
       password,
     });
+    // Provider failures are not password guesses. Keep the route rate limit.
+    if (scope === "customer" && (error?.status ?? 0) >= 500) {
+      return { unavailable: true, lockedUntil: 0, row: null, session: null, emailNotConfirmed: false } as const;
+    }
     const correctIdentity = scope !== "staff" || Boolean(staff && data.user?.id === staff.id);
     const row = data.user && correctIdentity
       ? scope === "customer" ? await customerRow(data.user.id) : staff
@@ -386,6 +397,7 @@ app.get("/api/settings/website-notice", wrap(async (_req, res) => {
   app.post("/api/auth/login", wrap(async (req, res) => {
     const b = loginSchema.parse(req.body);
     const result = await verifyLogin("customer", b.email, b.pass, requestIp(req));
+    if (result.unavailable) return fail(res, 503, "auth.unavailable");
     if (result.lockedUntil) {
       res.setHeader("Retry-After", String(Math.max(1, Math.ceil((result.lockedUntil - Date.now()) / 1000))));
       return fail(res, 429, "auth.tooManyAttempts");
