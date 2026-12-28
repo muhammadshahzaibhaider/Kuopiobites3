@@ -54,7 +54,13 @@ export default function AuthForm({ onDone, initialMode = "login" }: { onDone?: (
   const refs: Record<FieldKey, React.RefObject<HTMLInputElement | null>> = { name: nameRef, email: emailRef, phone: phoneRef, pass: passRef, confirm: confirmRef };
 
   const set = (patch: Partial<typeof f>) => setF((current) => ({ ...current, ...patch }));
-  const switchMode = (next: Mode) => { setMode(next); setErrors({}); setBanner(null); };
+  const switchMode = (next: Mode) => {
+    if (busy || next === mode) return;
+    set({ pass: "", confirmPass: "" });
+    setMode(next);
+    setErrors({});
+    setBanner(null);
+  };
 
   const focusFirstError = (list: FieldErrors) => {
     const first = (["name", "email", "phone", "pass", "confirm"] as FieldKey[]).find((key) => list[key]);
@@ -77,10 +83,8 @@ export default function AuthForm({ onDone, initialMode = "login" }: { onDone?: (
   };
 
   const mapError = (code: string): void => {
-    if (code === "auth.emailInUse") {
-      setErrors({ email: "This email is already registered." });
-      setBanner({ kind: "error", text: "This email is already registered. Log in instead?" });
-      emailRef.current?.focus();
+    if (code === "auth.unavailable") {
+      setBanner({ kind: "error", text: t("auth.unavailable") });
       return;
     }
     if (code === "auth.badCredentials" || code === "auth.tooManyAttempts" || /^http 4\d\d$/.test(code)) {
@@ -107,15 +111,17 @@ export default function AuthForm({ onDone, initialMode = "login" }: { onDone?: (
       if (mode === "forgot") {
         try {
           await apiForgotPassword(f.email.trim());
-        } catch { /* the confirmation is neutral even when the request fails */ }
-        setBanner({ kind: "ok", text: "If this email is registered, you will receive a reset link shortly." });
+          setBanner({ kind: "ok", text: t("auth.resetRequested") });
+        } catch (error) {
+          mapError((error as Error).message);
+        }
         return;
       }
       const error = mode === "login"
         ? await login(f.email.trim(), f.pass, f.remember)
         : await register({ name: f.name.trim(), email: f.email.trim(), pass: f.pass, phone: f.phone.trim() || undefined });
-      if (error === "auth.confirmationSent") {
-        setBanner({ kind: "ok", text: "Account created! Check your email and click the confirmation link, then sign in.", resend: true });
+      if (mode === "register" && (error === "auth.confirmationSent" || error === "auth.emailInUse")) {
+        setBanner({ kind: "ok", text: t("auth.signupNext"), resend: true });
         return;
       }
       if (error) { mapError(error); return; }
@@ -127,8 +133,21 @@ export default function AuthForm({ onDone, initialMode = "login" }: { onDone?: (
   };
 
   const resend = async () => {
-    try { await apiResendConfirmation(f.email.trim()); } catch { /* neutral */ }
-    setBanner({ kind: "ok", text: "Confirmation email sent — please check your inbox (and spam folder)." });
+    if (busy) return;
+    if (!EMAIL_RE.test(f.email.trim())) {
+      setErrors({ email: "Enter a valid email address." });
+      emailRef.current?.focus();
+      return;
+    }
+    setBusy(true);
+    try {
+      await apiResendConfirmation(f.email.trim());
+      setBanner({ kind: "ok", text: t("auth.confirmRequested") });
+    } catch (error) {
+      mapError((error as Error).message);
+    } finally {
+      setBusy(false);
+    }
   };
 
   const field = "min-h-[48px] w-full rounded-2xl border bg-cream px-4 text-sm font-bold placeholder:text-cherry/40 focus:border-cherry-bright";
@@ -202,9 +221,12 @@ export default function AuthForm({ onDone, initialMode = "login" }: { onDone?: (
 
       {banner && <div role={banner.kind === "error" ? "alert" : "status"} className={cx("rounded-2xl px-4 py-3 text-sm font-bold", banner.kind === "error" ? "bg-cherry-bright/10 text-cherry-bright" : "bg-[#2e7d32]/10 text-[#2e7d32]")}>
         {banner.text}
-        {banner.resend && <button type="button" onClick={resend} className="mt-1 block font-black underline underline-offset-2">Resend confirmation email</button>}
-        {banner.kind === "error" && banner.text.includes("Log in instead") && <button type="button" onClick={() => switchMode("login")} className="mt-1 block font-black underline underline-offset-2">Switch to sign in</button>}
+        {banner.resend && <button type="button" disabled={busy} onClick={resend} className="mt-1 block font-black underline underline-offset-2">Resend confirmation email</button>}
       </div>}
+
+      {mode === "register" && <button type="button" disabled={busy} onClick={() => switchMode("forgot")} className="min-h-[44px] text-sm font-black text-cherry-bright underline decoration-gold underline-offset-4 hover:text-cherry">
+        {t("auth.recover")}
+      </button>}
 
       {mode === "login" && <div className="flex items-center justify-between gap-3">
         <label className="flex cursor-pointer items-center gap-2 text-xs font-black text-cherry">
