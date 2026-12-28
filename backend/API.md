@@ -36,13 +36,16 @@ Role matrix (enforced server-side, never by hiding UI):
 - `GET /api/auth/csrf` → a non-secret CSRF token and sets the CSRF cookie.
 - `GET /api/auth/session` → current customer session; send `X-Session-Scope: staff` to inspect the staff session.
 - `POST /api/auth/register {name,email,pass,phone?}` → an unverified account and `needsConfirmation: true`. Passwords must satisfy the server's 8+ character letter-and-number policy. Email confirmation is required before login; SMTP is required in production.
-- `POST /api/auth/confirm-email {token}` → consumes a single-use, 24-hour confirmation token. Also accepts `{code}` (authorization-code flow) used by email-confirmation and Google OAuth callbacks; the code is redeemed server-side for a session cookie and a `customers` row is ensured for first-time sign-ins.
-- `GET /api/auth/google` → starts the Supabase Google OAuth flow and 302-redirects the browser to Google. The provider is already enabled in the Supabase dashboard. Google returns to `/auth/confirm?code=…&next=/account`, which the existing confirm-email code exchange redeems for the session cookie. No client-side Supabase key is exposed; the browser only ever holds the HttpOnly session cookie.
+- `POST /api/auth/confirm-email {token}` → consumes a single-use email confirmation proof and reports whether a customer session was established. Existing email link formats remain supported.
+- `GET /api/auth/google` → starts Google sign-in through Supabase with PKCE and stores the verifier in a short-lived HttpOnly cookie on the storefront.
+- `GET /api/auth/google/callback` → exchanges Supabase's one-time code on the backend, ensures the customer profile exists, issues the customer session cookies, and redirects to `/account`. Cancelled or failed sign-ins return to the sign-in form.
 - `POST /api/auth/login {email,pass}` → customer session cookie. Failed attempts are rate-limited, audited without raw identifiers, and temporarily locked after the configured threshold.
 - `POST /api/auth/admin-login {username,password}` → staff session cookie. Staff remain email/password-only; roles are `owner`, `manager`, and `kitchen`.
 - `POST /api/auth/logout` → clears both session cookies.
 
 The seeded local staff password is only for the local demo. It must be replaced/removed before deployment; no provider credential is supplied by this workspace.
+
+For the Google sign-in rollout, set the Render API's `PUBLIC_WEB_URL` to `https://kuopiobites.fi`. In the same Supabase project the API uses, set **Authentication → URL Configuration → Site URL** to `https://kuopiobites.fi` and add `https://kuopiobites.fi/api/auth/google/callback` to **Redirect URLs** before deploying. Keep the email confirmation and password-reset URLs. Use the matching storefront origin for staging. The Google OAuth client's authorized redirect URI is still the Supabase project's `/auth/v1/callback` URL. After deployment, verify a first-time and returning Google customer can sign in on desktop and mobile, refresh the account page, and sign out.
 
 ## Pricing and orders
 

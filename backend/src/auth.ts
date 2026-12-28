@@ -15,7 +15,7 @@ export interface TokenPayload {
   name?: string;
 }
 
-const cookieValue = (req: Request, name: string): string | null => {
+export const cookieValue = (req: Request, name: string): string | null => {
   const raw = req.headers.cookie || "";
   for (const pair of raw.split(";")) {
     const index = pair.indexOf("=");
@@ -228,7 +228,7 @@ export async function ensureCustomerRow(user: {
   email?: string | null;
   phone?: string | null;
   user_metadata?: Record<string, unknown> | null;
-}): Promise<void> {
+}): Promise<boolean> {
   const meta = (user.user_metadata ?? {}) as Record<string, unknown>;
   const name =
     (typeof meta.full_name === "string" && meta.full_name.trim()) ||
@@ -240,10 +240,10 @@ export async function ensureCustomerRow(user: {
       { id: user.id, email: email || null, name, phone: user.phone ?? null },
       { onConflict: "id", ignoreDuplicates: true }
     );
-    if (error) throw error;
-  } catch (error) {
-    /* Non-fatal: the trigger provisions the row independently, so a transient
-       failure here must not break the sign-in that already succeeded. */
-    console.error("ensureCustomerRow failed:", error instanceof Error ? error.message : error);
+    if (!error) return true;
+  } catch {
+    // A database transport failure has the same outcome as a rejected write.
   }
+  console.error("Could not ensure the customer profile");
+  return false;
 }

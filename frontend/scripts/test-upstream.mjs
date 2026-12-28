@@ -33,6 +33,12 @@ const upstream = createServer(async (req, res) => {
   if (path.pathname === "/api/redirect") {
     return res.writeHead(302, { Location: `http://127.0.0.1:${upstream.address().port}/api/health` }).end();
   }
+  if (path.pathname === "/api/auth/google/callback") {
+    return res.writeHead(303, {
+      "Location": "/account?google=failed#", "Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
+      "Set-Cookie": ["kb_google_pkce=; Path=/; HttpOnly; SameSite=Lax"],
+    }).end();
+  }
   if (path.pathname === "/media/fixture") {
     return res.writeHead(206, { "Content-Type": "image/png", "Content-Range": "bytes 0-2/6" }).end(Buffer.from([1, 2, 3]));
   }
@@ -65,6 +71,11 @@ try {
   const login = await request("/api/auth/admin-login", { method: "POST", body: "{}" });
   assert.equal(login.headers.getSetCookie().length, 2);
   assert.equal((await request("/api/redirect", { redirect: "manual" })).headers.get("location"), "/api/health");
+  const oauth = await request("/api/auth/google/callback", { redirect: "manual" });
+  assert.equal(oauth.status, 303);
+  assert.equal(oauth.headers.get("location"), "/account?google=failed#");
+  assert.equal(oauth.headers.get("referrer-policy"), "no-referrer");
+  assert.match(oauth.headers.getSetCookie()[0], /^kb_google_pkce=;/);
   const media = await request("/media/fixture", { headers: { Range: "bytes=0-2" } });
   assert.equal(media.headers.get("content-range"), "bytes 0-2/6");
   assert.deepEqual(new Uint8Array(await media.arrayBuffer()), new Uint8Array([1, 2, 3]));

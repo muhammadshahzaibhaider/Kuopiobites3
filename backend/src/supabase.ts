@@ -35,14 +35,34 @@ export const db: SupabaseClient = eagerClient ?? new Proxy({} as SupabaseClient,
 
 export const authClient = (): SupabaseClient => requireClient();
 
-/**
- * A Supabase auth client pinned to the non-PKCE authorization-code flow. We
- * exchange the OAuth `?code=` on the server (in /api/auth/confirm-email) where
- * no browser-stored PKCE verifier exists, so the code must be redeemable without
- * one. Used for both Google sign-in initiation and the server-side code exchange.
- */
+// Compatibility client for previously issued email confirmation links.
 export const codeFlowAuthClient = (): SupabaseClient =>
   url && key ? createClient(url, key, { auth: { ...authOptions, flowType: "code" } }) : requireClient();
+
+export function googlePkceClient(verifier: string | null = null) {
+  if (!url || !key) throw new Error("Supabase Auth is not configured");
+  const storageKey = "kb-google-oauth";
+  const verifierKey = `${storageKey}-code-verifier`;
+  const storage = new Map<string, string>();
+  if (verifier) storage.set(verifierKey, JSON.stringify(verifier));
+
+  // The SDK keeps its session in request-local memory. Only the verifier
+  // crosses the redirect, in the site's short-lived HttpOnly cookie.
+  const { auth } = createClient(url, key, {
+    auth: {
+      ...authOptions,
+      persistSession: true,
+      flowType: "pkce",
+      storageKey,
+      storage: {
+        getItem: name => storage.get(name) ?? null,
+        setItem: (name, value) => { storage.set(name, value); },
+        removeItem: name => { storage.delete(name); },
+      },
+    },
+  });
+  return { auth, getVerifier: (): string | null => JSON.parse(storage.get(verifierKey) ?? "null") };
+}
 
 export function must<T>(result: { data: T | null; error: { message: string } | null }): T {
   if (result.error) throw new Error(result.error.message);

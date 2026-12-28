@@ -8,6 +8,7 @@ import { z } from "zod";
 import { randomBytes, createHash, randomUUID } from "node:crypto";
 import Stripe from "stripe";
 import { CFG } from "./config";
+import { finishGoogleSignIn, googleCallbackPath, googleSignInPath, startGoogleSignIn } from "./google-auth";
 import { authClient, codeFlowAuthClient, db as supabaseDb, logActivity } from "./supabase";
 import { getItem, listCategories, listItems, toDatabaseItem } from "./supabase-menu";
 import {
@@ -147,6 +148,8 @@ app.use("/api", (req, res, next) => {
 });
 app.post("/api/auth/login", rateLimit(loginRate));
 app.post("/api/auth/admin-login", rateLimit(loginRate));
+app.get(googleSignInPath, startGoogleSignIn);
+app.get(googleCallbackPath, finishGoogleSignIn);
 
 app.use(express.json({ limit: CFG.jsonBodyLimit, strict: true }));
 // Shared catalogue responses have no user-specific middleware or Set-Cookie.
@@ -411,36 +414,18 @@ app.get("/api/settings/website-notice", wrap(async (_req, res) => {
     ok(res, { role: staff.role });
   }));
 
-  /* Google sign-in (Supabase OAuth, provider already enabled). Starts the
-     authorization-code flow and 302-redirects the browser to Google. Google
-     returns to /auth/confirm?code=…, which the existing confirm-email code
-     exchange below redeems for a session cookie. `next` is threaded through so
-     the callback can land the user on the right page. */
-  app.get("/api/auth/google", wrap(async (_req, res) => {
-    const { data, error } = await codeFlowAuthClient().auth.signInWithOAuth({
-      provider: "google",
-      options: { redirectTo: `${CFG.publicWebUrl}/auth/confirm?next=/account` },
-    });
-    if (error || !data.url) return fail(res, 503, "auth.oauthUnavailable");
-    res.redirect(data.url);
-  }));
-
   app.post("/api/auth/confirm-email", authLimiter, wrap(async (req, res) => {
     const body = z.union([
       confirmEmailSchema,
       z.object({ accessToken: z.string().min(1), refreshToken: z.string().min(1) }).strict(),
     ]).parse(req.body);
     if ("code" in body) {
-      /* Authorization-code links (Supabase email & OAuth callbacks) carry ?code=.
-         Redeemed server-side on the non-PKCE code-flow client, so no browser
-         verifier is required. */
+      // Keep previously issued email links working during the OAuth cutover.
       const { data, error } = await codeFlowAuthClient().auth.exchangeCodeForSession(body.code);
       if (error || !data.user || !data.session) return fail(res, 400, "auth.confirmationInvalid");
       issueCustomerSession(res, data.session.access_token, data.session.refresh_token);
-      /* First-time Google (and other code-flow) users must own a customers row
-         so cart / favorites / orders hydrate; the DB trigger also covers this. */
       await ensureCustomerRow(data.user);
-      return ok(res, { confirmed: true });
+      return ok(res, { confirmed: true, signedIn: true });
     }
     if ("token" in body) {
       /* Templates differ: some send type=email, the default sends type=signup.
@@ -452,7 +437,7 @@ app.get("/api/settings/website-notice", wrap(async (_req, res) => {
         const { data, error } = await authClient().auth.verifyOtp({ token_hash: body.token, type });
         if (!error && data.user) {
           if (data.session) issueCustomerSession(res, data.session.access_token, data.session.refresh_token);
-          return ok(res, { confirmed: true });
+          return ok(res, { confirmed: true, signedIn: Boolean(data.session) });
         }
       }
       return fail(res, 400, "auth.confirmationInvalid");
@@ -462,7 +447,7 @@ app.get("/api/settings/website-notice", wrap(async (_req, res) => {
     const profile = await customerRow(data.user.id);
     if (!profile) return fail(res, 400, "auth.confirmationInvalid");
     issueCustomerSession(res, body.accessToken, body.refreshToken);
-    ok(res, { confirmed: true });
+    ok(res, { confirmed: true, signedIn: true });
   }));
 
   app.post("/api/auth/resend-confirmation", authLimiter, wrap(async (req, res) => {
