@@ -35,8 +35,55 @@ export async function submitFeedback(customerId: string, orderId: string, input:
   return data as "saved" | "submitted" | "ineligible";
 }
 
+const feedbackOrder = z.object({
+  order_id: z.string(),
+  customer_id: z.uuid(),
+  order: z.object({
+    id: z.string(),
+    customer_id: z.uuid(),
+    contact_name: z.string().trim().nullable(),
+    contact_email: z.string().trim().nullable(),
+    items: z.array(z.object({
+      name: z.string().trim().min(1),
+      quantity: z.number().int().positive(),
+      variant: z.string().trim().nullable(),
+    })),
+  }),
+});
+
 export async function readFeedback(page: number) {
   const { data, error } = await db.rpc("read_order_feedback", { p_page: page });
   if (error) throw error;
-  return data;
+  const rows: { order_id: string }[] = data.rows;
+  if (!rows.length) return data;
+
+  try {
+    // The paginated RPC omits customer IDs. Read both sides together, including for older feedback.
+    const details = await db.from("order_feedback")
+      .select("order_id,customer_id,order:orders(id,customer_id,contact_name,contact_email,items:order_items(name:item_name_snapshot,quantity,variant:variant_label))")
+      .in("order_id", rows.map(row => row.order_id))
+      .abortSignal(AbortSignal.timeout(2500))
+      .retry(false);
+    if (details.error || !details.data) return data;
+
+    const orders = new Map<string, z.infer<typeof feedbackOrder>["order"]>();
+    for (const record of details.data) {
+      const parsed = feedbackOrder.safeParse(record);
+      if (!parsed.success) continue;
+      const { order_id, customer_id, order } = parsed.data;
+      if (order_id === order.id && customer_id === order.customer_id && order.contact_name !== "Deleted customer") {
+        orders.set(order_id, order);
+      }
+    }
+    return { ...data, rows: rows.map(row => {
+      const order = orders.get(row.order_id);
+      if (!order) return row;
+      return { ...row, order: {
+        name: order.contact_name || null, email: order.contact_email || null, items: order.items,
+      } };
+    }) };
+  } catch {
+    // Keep the original inbox available without logging private response or error data.
+    return data;
+  }
 }
