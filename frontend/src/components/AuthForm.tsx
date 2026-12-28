@@ -1,6 +1,6 @@
 "use client";
 import { motion } from "framer-motion";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { apiForgotPassword, apiResendConfirmation } from "@/lib/api";
 import { describeAuthError, EMAIL_RE, PASSWORD_MIN_LENGTH, passwordOk, passwordRules, passwordStrength, PHONE_RE, STRENGTH_LABELS } from "@/lib/authErrors";
 import { cx } from "@/lib/format";
@@ -46,12 +46,23 @@ export default function AuthForm({ onDone, initialMode = "login" }: { onDone?: (
   const [f, setF] = useState({ name: "", email: "", pass: "", confirmPass: "", phone: "", remember: true });
   const [errors, setErrors] = useState<FieldErrors>({});
   const [banner, setBanner] = useState<{ kind: "error" | "ok"; text: string; resend?: boolean } | null>(null);
+  const [googleStatus, setGoogleStatus] = useState<"failed" | "cancelled" | null>(null);
   const nameRef = useRef<HTMLInputElement>(null);
   const emailRef = useRef<HTMLInputElement>(null);
   const phoneRef = useRef<HTMLInputElement>(null);
   const passRef = useRef<HTMLInputElement>(null);
   const confirmRef = useRef<HTMLInputElement>(null);
   const refs: Record<FieldKey, React.RefObject<HTMLInputElement | null>> = { name: nameRef, email: emailRef, phone: phoneRef, pass: passRef, confirm: confirmRef };
+
+  useEffect(() => {
+    const url = new URL(window.location.href);
+    const status = url.searchParams.get("google");
+    if (status !== "failed" && status !== "cancelled") return;
+    setGoogleStatus(status);
+    url.searchParams.delete("google");
+    url.hash = "";
+    window.history.replaceState(window.history.state, "", url);
+  }, []);
 
   const set = (patch: Partial<typeof f>) => setF((current) => ({ ...current, ...patch }));
   const switchMode = (next: Mode) => {
@@ -165,6 +176,9 @@ export default function AuthForm({ onDone, initialMode = "login" }: { onDone?: (
 
     {mode !== "forgot" && (
       <>
+        {googleStatus && <p role="status" className="mb-3 text-sm font-bold text-cherry">
+          {t(googleStatus === "cancelled" ? "auth.googleCancelled" : "auth.googleFailed")}
+        </p>}
         <a
           href="/api/auth/google"
           className="flex min-h-[48px] w-full items-center justify-center gap-3 rounded-full border border-cherry/25 bg-white font-black text-cherry transition hover:bg-cream active:scale-[0.98]"

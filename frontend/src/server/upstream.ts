@@ -7,7 +7,7 @@ const responseHeaders = new Set([
   "etag", "last-modified", "location", "retry-after", "vary", "x-accel-buffering", "x-kb-maintenance",
 ]);
 const publicFailures = new Set([
-  "auth.emailUnavailable", "auth.oauthUnavailable", "auth.unavailable", "maintenance.active", "payment.checkoutCleanupFailed",
+  "auth.emailUnavailable", "auth.unavailable", "maintenance.active", "payment.checkoutCleanupFailed",
   "payment.cartSnapshotFailed", "payment.effectsPending", "payment.processingFailed", "payment.refundFailed", "payment.refundUnavailable",
   "payment.required", "payment.sessionBindingFailed", "payment.unavailable", "payment.webhookUnavailable",
   "settings.loadFailed", "settings.persistFailed",
@@ -77,7 +77,10 @@ export async function forwardUpstream(request: Request): Promise<Response> {
     const location = outgoing.get("location");
     if (location) {
       const destination = new URL(location, target);
-      if (destination.origin === target.origin) outgoing.set("location", `${destination.pathname}${destination.search}${destination.hash}`);
+      if (destination.origin === target.origin) {
+        const fragment = destination.href.endsWith("#") ? "#" : destination.hash;
+        outgoing.set("location", `${destination.pathname}${destination.search}${fragment}`);
+      }
     }
     for (const cookie of upstream.headers.getSetCookie()) outgoing.append("set-cookie", cookie);
     outgoing.set("x-request-id", requestId);

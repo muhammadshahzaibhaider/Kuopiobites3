@@ -1131,6 +1131,8 @@ create trigger on_google_identity_created
 
 #### 5.1.1 Google Cloud setup (Web application)
 
+For the Google sign-in flow in the current application, use the callback and deployment settings in [the backend API documentation](backend/API.md#authentication). The browser-side code samples below describe the earlier migration design.
+
 Use one Google OAuth client for the hosted Supabase project. Google is the identity provider;
 Supabase Auth is still the token issuer that the Kuopio Bites backend trusts.
 
@@ -1159,7 +1161,7 @@ Supabase Auth is still the token issuer that the Kuopio Bites backend trusts.
    `https://<project-ref>.supabase.co/auth/v1/callback`
 
    Replace `<project-ref>` with the 20-character ref from the Supabase Project URL. Google
-   redirects to Supabase first; Supabase then redirects to `/auth/callback` on Kuopio Bites.
+   redirects to Supabase first, then Supabase redirects to `/api/auth/google/callback` on Kuopio Bites.
    If you run a completely local Supabase Auth stack, use a separate local OAuth client (or
    add the local callback shown by the local provider page, normally
    `http://127.0.0.1:54321/auth/v1/callback`) rather than replacing the hosted URI.
@@ -1176,11 +1178,10 @@ Supabase Auth is still the token issuer that the Kuopio Bites backend trusts.
    the Google **Client ID** and **Client Secret**, and click **Save**. The callback URL displayed
    on this provider page must match the Google redirect URI above exactly.
 2. Open **Authentication → URL Configuration**. Set **Site URL** to the production origin,
-   `https://kuopiobites.fi`, and add these exact **Redirect URLs**:
-   `https://kuopiobites.fi/auth/callback` and `http://localhost:3000/auth/callback`. Add
-   `https://www.kuopiobites.fi/auth/callback` only if the www host is actually served. The
-   `redirectTo` value in the frontend code must be one of this allowlist; otherwise Google can
-   grant access successfully and Supabase will still reject the final redirect.
+   `https://kuopiobites.fi`, and add `https://kuopiobites.fi/api/auth/google/callback` to **Redirect URLs**.
+   Add `http://localhost:3000/api/auth/google/callback` to the development project's allowlist if used.
+   Use the same origin for the Render API's `PUBLIC_WEB_URL` and preserve the email confirmation and
+   password reset URLs. The URL produced by the backend must match the allowlist.
 3. The Site URL / allowlist is for the **application callback**. It is different from Google's
    **Authorized redirect URI**, which is the Supabase `/auth/v1/callback` URL. Keep both lists
    exact and HTTPS in production.

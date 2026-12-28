@@ -49,7 +49,7 @@ export async function apiAdminLogin(username: string, password: string) {
   return r.role;
 }
 export const apiConfirmEmail = (confirmation: string | { token: string; type?: string } | { accessToken: string; refreshToken: string } | { code: string }) =>
-  api<{ confirmed: true }>("/api/auth/confirm-email", {
+  api<{ confirmed: true; signedIn: boolean }>("/api/auth/confirm-email", {
     method: "POST",
     body: typeof confirmation === "string" ? { token: confirmation } : confirmation,
   });

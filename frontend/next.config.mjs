@@ -26,6 +26,10 @@ const nextConfig = {
           { key: "Permissions-Policy", value: "camera=(), microphone=(), geolocation=(), payment=(self)" },
         ],
       },
+      {
+        source: "/api/auth/google/:path*",
+        headers: [{ key: "Referrer-Policy", value: "no-referrer" }],
+      },
       /* The admin UI is credential-gated and reached by direct URL only —
          keep it out of search indexes. */
       {
