@@ -35,7 +35,9 @@ Role matrix (enforced server-side, never by hiding UI):
 
 - `GET /api/auth/csrf` → a non-secret CSRF token and sets the CSRF cookie.
 - `GET /api/auth/session` → current customer session; send `X-Session-Scope: staff` to inspect the staff session.
-- `POST /api/auth/register {name,email,pass,phone?}` → an unverified account and `needsConfirmation: true`. Passwords must satisfy the server's 8+ character letter-and-number policy. Email confirmation is required before login; SMTP is required in production.
+- `POST /api/auth/register {name,email,pass,phone?}` → returns HTTP 201 with only `{needsConfirmation: true}` when verification is pending or the address already exists. A returned session permits a profile in the response. Passwords must meet the server's eight-character minimum and include a letter and a number. Email confirmation is required before login, and production uses SMTP.
+- `POST /api/auth/forgot-password {email}` → a neutral acknowledgement. Password recovery starts when the customer explicitly requests it, and the emailed link opens the reset flow.
+- A Supabase 5xx during customer signup or password login returns HTTP 503 with `auth.unavailable`. Rate limits still apply, and provider failures are excluded from failed-password counts.
 - `POST /api/auth/confirm-email {token}` → consumes a single-use email confirmation proof and reports whether a customer session was established. Existing email link formats remain supported.
 - `GET /api/auth/google` → starts Google sign-in through Supabase with PKCE and stores the verifier in a short-lived HttpOnly cookie on the storefront.
 - `GET /api/auth/google/callback` → exchanges Supabase's one-time code on the backend, ensures the customer profile exists, issues the customer session cookies, and redirects to `/account`. Cancelled or failed sign-ins return to the sign-in form.
