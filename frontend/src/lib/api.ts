@@ -31,7 +31,7 @@ export const fetchTranslations = () => api<Record<string, Record<string, string>
 
 /* ── auth ──────────────────────────────────────────────────────────────── */
 export async function apiRegister(d: { name: string; email: string; pass: string; phone?: string }) {
-  return api<{ user: Omit<User, "pass">; needsConfirmation: boolean; devConfirmationToken?: string }>("/api/auth/register", { method: "POST", body: d });
+  return api<{ user?: Omit<User, "pass">; needsConfirmation: boolean; devConfirmationToken?: string }>("/api/auth/register", { method: "POST", body: d });
 }
 export async function apiLogin(email: string, pass: string, remember = true) {
   const r = await api<{ user: Omit<User, "pass"> }>("/api/auth/login", { method: "POST", body: { email, pass, remember } });

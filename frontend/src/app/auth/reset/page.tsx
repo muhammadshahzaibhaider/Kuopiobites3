@@ -33,6 +33,13 @@ function ResetInner() {
   const passRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
+    // Session invalidation can remount this page after a successful reset.
+    // Keep only a display flag on this history entry, never the reset proof.
+    if (!window.location.search && !window.location.hash && window.history.state?.kbResetDone) {
+      setDone(true);
+      return;
+    }
+    setDone(false);
     setProof(readProof(params.get("type") || "", params.get("token_hash") || params.get("token") || "", params.get("code") || ""));
   }, [params]);
 
@@ -45,6 +52,12 @@ function ResetInner() {
     setBusy(true);
     try {
       await apiResetPassword(proof, pass);
+      if (window.location.pathname === "/auth/reset") {
+        window.history.replaceState({ kbResetDone: true }, "", "/auth/reset");
+      }
+      setProof(null);
+      setPass("");
+      setConfirm("");
       setDone(true);
       toast("Password updated ✅");
     } catch (error) {
