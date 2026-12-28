@@ -77,7 +77,7 @@ export default function Header() {
         )}
       >
         <div className="container-x flex h-16 sm:h-20 items-center justify-between gap-3">
-          <Link href="/" className="flex items-center gap-2.5" aria-label="Kuopio Bites home">
+          <Link prefetch={false} href="/" className="flex items-center gap-2.5" aria-label="Kuopio Bites home">
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img
               src={settings.headerLogo === "mark" ? "/brand/pizza-mark.png" : "/logo.png"}
@@ -100,6 +100,7 @@ export default function Header() {
               return (
                 <Link
                   key={l.href}
+                  prefetch={l.href === "/menu" ? null : false}
                   href={l.href}
                   className={cx(
                     "relative rounded-full px-4 py-2 text-sm font-bold transition-colors",
@@ -167,6 +168,7 @@ export default function Header() {
               </div>
             ) : (
               <Link
+                prefetch={false}
                 href="/account"
                 aria-label={t("nav.account")}
                 className="grid h-11 w-11 place-items-center rounded-full border border-cream/30 text-cream transition hover:bg-cream hover:text-cherry"
@@ -248,6 +250,7 @@ export default function Header() {
                     transition={{ delay: 0.06 * i, duration: 0.35 }}
                   >
                     <Link
+                      prefetch={l.href === "/menu" ? null : false}
                       href={l.href}
                       className={cx(
                         "block rounded-xl px-4 py-3 text-lg font-black",
@@ -266,6 +269,7 @@ export default function Header() {
                   transition={{ delay: 0.32, duration: 0.35 }}
                 >
                   <Link
+                    prefetch={false}
                     href="/account"
                     className="block rounded-xl px-4 py-3 text-lg font-black text-cream hover:bg-cream/10"
                   >

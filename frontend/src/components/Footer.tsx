@@ -62,8 +62,8 @@ export default function Footer() {
           </a>
           <div className="mt-4 flex flex-col gap-1 text-sm">
             <Link className="hover:text-gold" href="/menu">{t("footer.links")}</Link>
-            <Link className="hover:text-gold" href="/dining">{t("footer.book")}</Link>
-            <Link className="hover:text-gold" href="/account">{t("nav.account")}</Link>
+            <Link prefetch={false} className="hover:text-gold" href="/dining">{t("footer.book")}</Link>
+            <Link prefetch={false} className="hover:text-gold" href="/account">{t("nav.account")}</Link>
           </div>
         </div>
 
