@@ -1,6 +1,7 @@
 "use client";
 import { AnimatePresence, motion } from "framer-motion";
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { cx } from "@/lib/format";
 import { Ic } from "./icons";
 
@@ -210,6 +211,31 @@ export function DataTable<T>({
   const [pageSize, setPageSize] = useState(pageSizeDefault);
   const [sel, setSel] = useState<Set<string>>(new Set());
   const [menuFor, setMenuFor] = useState<string | null>(null);
+  const [menuPosition, setMenuPosition] = useState({ top: 0, left: 0 });
+  const menuRef = useRef<HTMLDivElement>(null);
+  const menuButtonRef = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    if (!menuFor) return;
+    const closeOnOutside = (event: PointerEvent) => {
+      const target = event.target as Node;
+      if (!menuRef.current?.contains(target) && !menuButtonRef.current?.contains(target)) setMenuFor(null);
+    };
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") { setMenuFor(null); menuButtonRef.current?.focus(); }
+    };
+    const close = () => setMenuFor(null);
+    document.addEventListener("pointerdown", closeOnOutside);
+    document.addEventListener("keydown", closeOnEscape);
+    window.addEventListener("scroll", close, true);
+    window.addEventListener("resize", close);
+    return () => {
+      document.removeEventListener("pointerdown", closeOnOutside);
+      document.removeEventListener("keydown", closeOnEscape);
+      window.removeEventListener("scroll", close, true);
+      window.removeEventListener("resize", close);
+    };
+  }, [menuFor]);
 
   const filtered = useMemo(() => {
     let list = rows;
@@ -299,17 +325,28 @@ export function DataTable<T>({
                 ))}
                 {rowMenu && (
                   <td className="relative px-3 py-2.5" onClick={(e) => e.stopPropagation()}>
-                    <button aria-label="Row actions" onClick={() => setMenuFor(menuFor === id(r) ? null : id(r))} className="grid h-8 w-8 place-items-center rounded-lg text-cherry/50 hover:bg-cherry/10 hover:text-cherry">
+                    <button aria-label="Row actions" aria-expanded={menuFor === id(r)} onClick={(event) => {
+                      if (menuFor === id(r)) { setMenuFor(null); return; }
+                      const button = event.currentTarget;
+                      const rect = button.getBoundingClientRect();
+                      const height = rowMenu(r).length * 34 + 2;
+                      menuButtonRef.current = button;
+                      setMenuPosition({
+                        top: Math.max(8, Math.min(rect.bottom + 4, window.innerHeight - height - 8)),
+                        left: Math.max(8, Math.min(rect.right - 160, window.innerWidth - 168)),
+                      });
+                      setMenuFor(id(r));
+                    }} className="grid h-8 w-8 place-items-center rounded-lg text-cherry/50 hover:bg-cherry/10 hover:text-cherry">
                       <Ic n="dots" size={16} />
                     </button>
-                    {menuFor === id(r) && (
-                      <div className="absolute right-2 top-10 z-30 w-40 overflow-hidden rounded-xl border border-cherry/15 bg-cream shadow-lift">
+                    {menuFor === id(r) && createPortal(
+                      <div ref={menuRef} style={menuPosition} className="fixed z-[70] w-40 max-h-[calc(100vh-16px)] overflow-y-auto rounded-xl border border-cherry/15 bg-cream shadow-lift" onClick={(event) => event.stopPropagation()}>
                         {rowMenu(r).map((a) => (
                           <button key={a.label} onClick={() => { setMenuFor(null); a.onClick(); }} className={cx("flex w-full items-center gap-2 px-3 py-2 text-left text-xs font-black hover:bg-cream-deep", a.danger ? "text-brick" : "text-cherry")}>
                             <Ic n={a.icon ?? "edit"} size={13} /> {a.label}
                           </button>
                         ))}
-                      </div>
+                      </div>, document.body
                     )}
                   </td>
                 )}

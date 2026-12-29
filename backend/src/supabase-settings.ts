@@ -601,7 +601,7 @@ export async function writeWalkInClaims(claims: WalkInClaim[], expected: WalkInC
   if (JSON.stringify(normalizeWalkInClaims(data.extra.orderStreakClaims)) !== JSON.stringify(expected))
     throw new Error("streak.concurrentUpdate");
   const { error: writeError } = await db.rpc("compare_private_settings", {
-    p_key: "orderStreakClaims", p_expected: data.extra.orderStreakClaims ?? null, p_value: claims.slice(-200),
+    p_key: "orderStreakClaims", p_expected: data.extra.orderStreakClaims ?? null, p_value: claims,
   });
   if (writeError) throw writeError;
 }

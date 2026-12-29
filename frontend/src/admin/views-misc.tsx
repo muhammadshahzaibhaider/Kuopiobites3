@@ -7,19 +7,23 @@ import { useLang } from "@/lib/i18n";
 import { RESTAURANT } from "@/lib/menu";
 import { useShop } from "@/lib/store";
 import { AuditTab, Switch } from "@/app/admin/v3tabs";
-import { apiAdjustStreak, apiAnalyticsReport, apiCustomers, apiListWalkInStreaks, apiResolveWalkInStreak, type AnalyticsReport, type WalkInStreakClaim } from "@/lib/api";
+import { apiAnalyticsReport, apiCustomers, apiListWalkInStreaks, apiResolveWalkInStreak, type AnalyticsReport, type WalkInStreakClaim } from "@/lib/api";
 import { Ic } from "./icons";
 import { WebsiteNoticeSettings } from "./website-notice-settings";
 import { Bars, DataTable, EmptyState, Field, GhostBtn, Pill, PrimaryBtn, StatCard, downloadCSV, inputCls, useDelayedReady, type Col } from "./ui";
+
+import { StampDialog } from "./stamp-dialog";
 
 /* ══ CUSTOMERS ══ */
 export function WalkInStreaksView() {
   const { toast } = useShop();
   const [rows, setRows] = useState<WalkInStreakClaim[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(false);
   const load = () => {
     setLoading(true);
-    apiListWalkInStreaks().then(setRows).catch(() => setRows([])).finally(() => setLoading(false));
+    setLoadError(false);
+    apiListWalkInStreaks().then(setRows).catch(() => setLoadError(true)).finally(() => setLoading(false));
   };
   useEffect(() => { load(); }, []);
   const pending = rows.filter((row) => row.status === "pending");
@@ -28,8 +32,10 @@ export function WalkInStreaksView() {
       const next = await apiResolveWalkInStreak(id, action);
       setRows((prev) => prev.map((row) => row.id === id ? next : row));
       toast(action === "approve" ? "Walk-in stamp approved" : "Walk-in request rejected");
-    } catch {
-      toast("Could not update the request", "err");
+    } catch (error) {
+      toast(error instanceof Error && error.message === "streak.rewardReady"
+        ? "The customer has an unused reward. Approve after redemption, or reject the request."
+        : "Could not update the request", "err");
     }
   };
   const cols: Col<WalkInStreakClaim>[] = [
@@ -47,22 +53,23 @@ export function WalkInStreaksView() {
   ];
   return (
     <div className="space-y-4">
-      <p className="text-sm font-bold text-cherry/70">In-house till orders do not stamp the 7-order streak automatically. Customers send a request from Contact; approve only if they paid at the counter.</p>
+      <p className="text-sm font-bold text-cherry/70">Counter purchases do not earn stamps automatically. Check the customer’s identity and receipt, including the minimum purchase amount, before approval. Customers can request a stamp from their account, or a manager can create a request in the customer directory.</p>
       <div className="grid gap-3 sm:grid-cols-3">
         <StatCard label="Pending requests" value={pending.length} icon="clock" tone="gold" />
         <StatCard label="Approved" value={rows.filter((r) => r.status === "approved").length} icon="orders" tone="green" />
         <StatCard label="Rejected" value={rows.filter((r) => r.status === "rejected").length} icon="warn" tone="red" />
       </div>
       <div className="overflow-hidden rounded-2xl border border-cherry/10 bg-cream-deep/40">
-        <DataTable rows={rows} cols={cols} id={(r) => r.id} loading={loading} search={(r, q) => r.name.toLowerCase().includes(q) || r.email.toLowerCase().includes(q) || r.note.toLowerCase().includes(q)} empty={<EmptyState icon="users" title="No walk-in stamp requests" sub="Contact-page requests appear here for approve / reject." />} />
+        {loadError ? <div role="alert" className="flex items-center gap-3 p-4 text-sm font-bold text-brick">Walk-in requests could not be loaded. <GhostBtn onClick={load}>Retry</GhostBtn></div> :
+          <DataTable rows={rows} cols={cols} id={(r) => r.id} loading={loading} search={(r, q) => r.name.toLowerCase().includes(q) || r.email.toLowerCase().includes(q) || r.note.toLowerCase().includes(q)} empty={<EmptyState icon="users" title="No walk-in stamp requests" sub="Customer and staff requests appear here for approval or rejection." />} />}
       </div>
     </div>
   );
 }
 
 export function CustomersView() {
-  const { toast, settings } = useShop();
   type Row = Awaited<ReturnType<typeof apiCustomers>>[number];
+  const [dialog, setDialog] = useState<{ customer: Row; mode: "request" | "adjust" } | null>(null);
   const [rows, setRows] = useState<Row[]>([]);
   const [state, setState] = useState<"loading" | "ready" | "error">("loading");
   const [revision, setRevision] = useState(0);
@@ -76,26 +83,18 @@ export function CustomersView() {
     return () => { active = false; };
   }, [revision]);
   const cols: Col<Row>[] = [
-    { key: "name", label: "Name", sort: (r) => r.name, render: (r) => <span className="font-black text-cherry">{r.name}</span> },
+    { key: "name", label: "Name", sort: (r) => r.name, render: (r) => <span className="font-black text-cherry">{r.name || r.email}</span> },
     { key: "email", label: "Contact", render: (r) => <span className="text-xs text-cherry/70">{r.email}{r.phone ? ` · ${r.phone}` : ""}</span> },
     { key: "orders", label: "Orders", sort: (r) => r.orderCount, render: (r) => <span className="tabular-nums">{r.orderCount}</span> },
     { key: "spend", label: "Lifetime spend", sort: (r) => r.lifetimeSpend, render: (r) => <span className="font-black tabular-nums">{eur(r.lifetimeSpend)}</span> },
     { key: "marketing", label: "Marketing", hideMd: true, render: (r) => <Pill tone={r.marketing ? "green" : "gray"}>{r.marketing ? "opted in" : "—"}</Pill> },
     { key: "joined", label: "Joined", sort: (r) => r.created_at, render: (r) => <span className="tabular-nums text-cherry/60">{new Date(r.created_at).toLocaleDateString("fi-FI")}</span> },
-    { key: "loyalty", label: "Loyalty", render: (r) => <GhostBtn onClick={async () => {
-      const value = window.prompt(`Set stamp count for ${r.name} (0–${settings.orderStreak.target})`);
-      if (value === null) return;
-      const count = Number(value);
-      if (!value.trim() || !Number.isInteger(count) || count < 0 || count > settings.orderStreak.target) { toast("Invalid stamp count", "err"); return; }
-      const reason = window.prompt("Reason for adjustment (at least 3 characters)");
-      if (reason === null) return;
-      if (reason.trim().length < 3) { toast("Enter a reason", "err"); return; }
-      try { await apiAdjustStreak(r.id, count, reason.trim()); toast("Loyalty balance updated"); }
-      catch { toast("Could not update loyalty balance", "err"); }
-    }}>Adjust stamps</GhostBtn> },
+    { key: "requestStamp", label: "Walk-in stamp", render: (customer) => <GhostBtn onClick={() => setDialog({ customer, mode: "request" })}>Request stamp</GhostBtn> },
+    { key: "loyalty", label: "Loyalty", render: (customer) => <GhostBtn onClick={() => setDialog({ customer, mode: "adjust" })}>Adjust stamps</GhostBtn> },
   ];
   return (
     <div className="space-y-4">
+      {dialog && <StampDialog {...dialog} onClose={() => setDialog(null)} />}
       <div className="grid gap-3 sm:grid-cols-3">
         <StatCard label="Registered customers" value={rows.length} icon="users" />
         <StatCard label="Ordered at least once" value={rows.filter((r) => r.orderCount > 0).length} icon="orders" tone="green" />

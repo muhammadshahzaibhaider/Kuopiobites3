@@ -131,7 +131,7 @@ export function normalizeWalkInClaims(raw: unknown): WalkInClaim[] {
       status,
     });
   }
-  return out.slice(-200);
+  return out;
 }
 
 export function pendingWalkInClaim(claims: WalkInClaim[], userId: string): WalkInClaim | undefined {

@@ -53,7 +53,7 @@ try {
         return send({user:activeUser});
       }
       case "/api/favorites/merge": {
-        if (favoriteGate) await Promise.race([favoriteGate,sleep(10000)]);
+        if (favoriteGate) await favoriteGate;
         return send({favorites:req.postDataJSON().itemIds ?? []});
       }
       case "/api/checkout/session": checkouts++;return route.fulfill({status:503,json:{error:"test"}});
@@ -193,6 +193,11 @@ try {
   await drawer.waitFor({state:"hidden"});
   await summary.evaluate(el=>el.scrollIntoView({block:"center"}));
   await inspect(summary,"checkout");
+  await page.getByRole("link",{name:"Add more items"}).click();
+  await page.waitForURL("**/menu");
+  await page.goto(origin+"/order");
+  await summary.getByText(/Cola/).waitFor();
+  console.log("PASS checkout links to the menu and preserves the cart");
   await button(/^fi$/i).first().click();
   await summary.getByText(/Valitut täytteet/).waitFor();
   assert.equal(writes,4);
@@ -413,7 +418,10 @@ try {
   };
   const logoutFrom=async(target)=>{
     await target.goto(origin+"/account");
-    await target.getByRole("button",{name:"Sign out",exact:true}).last().click();
+    const signOut = target.getByRole("button",{name:"Sign out",exact:true}).last();
+    await signOut.waitFor();
+    await signOut.evaluate(button => button.scrollIntoView({block:"center", behavior:"instant"}));
+    await signOut.click();
     await until(()=>!signedIn);
   };
   await page.goto(origin+"/menu?cat=pizza2");
@@ -518,12 +526,12 @@ try {
   favoriteGate=new Promise(resolve=>{releaseFavorites=resolve});
   const favoritesRequest=page.waitForRequest("**/api/favorites/merge");
   signedIn=true;
-  await page.goto(origin+"/menu?cat=pizza2");
+  await page.goto(origin+"/menu?cat=pizza2",{waitUntil:"domcontentloaded"});
   await favoritesRequest;
   const hydrationWrites=writes;
   await add("Late pick during authenticated hydration");
-  await button("Keep browsing").click();
   assert.ok(await page.evaluate(()=>JSON.parse(sessionStorage.getItem("kb_pending_action")).some(a=>a.line?.note==="Late pick during authenticated hydration" && a.owner==="fixture-user")));
+  await button("Keep browsing").click();
   releaseFavorites();
   favoriteGate=null;
   await button("View cart").waitFor();
