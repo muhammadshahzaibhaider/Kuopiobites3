@@ -262,6 +262,8 @@ export const settingsSchema = z.object({
   orderStreak: z.object({
     enabled: z.boolean(),
     target: z.number().int().min(2).max(20),
+    minimumPaid: z.number().finite().min(0).max(1000).optional(),
+    rewardLimit: z.number().finite().min(0).max(1000).optional(),
     rewardItemId: text(60),
     rewardNameEn: text(80),
     rewardNameFi: text(80),

@@ -1,4 +1,5 @@
 import { db } from "./supabase";
+import { CFG } from "./config";
 import { orderStatus } from "./logic";
 import type { Order, OrderStatus } from "./lib/types";
 import { z } from "zod";
@@ -50,6 +51,7 @@ type OrderRow = {
   payment_status: "pending" | "paid" | "refunded";
   payment_ref: string | null;
   checkout_session_id?: string | null;
+  checkout_redeems_reward?: boolean;
   contact_name: string;
   contact_phone: string | null;
   contact_email: string | null;
@@ -124,6 +126,7 @@ export function toApiOrder(row: OrderRow): Order {
     paymentId: paymentRef.startsWith("pi_") ? paymentRef : undefined,
     checkoutSessionId: row.checkout_session_id ?? (paymentRef.startsWith("cs_") ? paymentRef : undefined),
     refunded: row.payment_status === "refunded",
+    loyaltyReward: Boolean(row.checkout_redeems_reward),
     estimatedReadyAt: row.estimated_ready_at ? Date.parse(row.estimated_ready_at) : undefined,
     userId: row.customer_id ?? "",
   } as Order;
@@ -137,8 +140,10 @@ export async function getOrder(id: string): Promise<Order | null> {
 
 export async function listOrders(limit = 300, includeActive = false, timeRange?: { start: string; end: string }): Promise<Order[]> {
   let history = db.from("orders").select("*, order_items(*)");
-  if (includeActive) history = history.in("payment_status", ["paid", "refunded"])
-    .or(excludeDemo);
+  if (includeActive) {
+    history = history.in("payment_status", ["paid", "refunded"]);
+    if (!CFG.allowDemoPayments) history = history.or(excludeDemo);
+  }
   if (timeRange) history = history.in("payment_status", ["paid", "refunded"]).gte("created_at", timeRange.start).lt("created_at", timeRange.end);
   const { data, error } = await history.order("created_at", { ascending: false }).limit(limit);
   if (error) throw new Error(error.message);
@@ -155,8 +160,9 @@ export async function listActiveOrders(): Promise<Order[]> {
   for (;;) {
     let query = db.from("orders").select("*, order_items(*)")
       .in("status", kitchenStatuses)
-      .eq("payment_status", "paid").or(excludeDemo)
+      .eq("payment_status", "paid")
       .order("id", { ascending: true }).limit(500);
+    if (!CFG.allowDemoPayments) query = query.or(excludeDemo);
     if (cursor) query = query.gt("id", cursor);
     const { data, error } = await query;
     if (error) throw new Error(error.message);
@@ -170,6 +176,7 @@ let kitchenSnapshot: { revision: string; orders: Order[]; expiresAt: number } | 
 let kitchenSnapshotRetryAt = 0;
 
 export async function listKitchenOrders(): Promise<Order[]> {
+  if (CFG.allowDemoPayments) return listActiveOrders();
   if (Date.now() < kitchenSnapshotRetryAt) return listActiveOrders();
 
   const previous = kitchenSnapshot;
@@ -193,7 +200,8 @@ export async function listKitchenOrders(): Promise<Order[]> {
 }
 
 function historyQuery<Columns extends string>(filters: z.infer<typeof orderExportQuery>, columns: Columns, count?: "exact") {
-  let query = db.from("orders").select(columns, { count }).or(excludeDemo);
+  let query = db.from("orders").select(columns, { count });
+  if (!CFG.allowDemoPayments) query = query.or(excludeDemo);
   query = filters.mode === "refunds" ? query.eq("payment_status", "refunded") : query.in("payment_status", ["paid", "refunded"]);
   if (filters.status) query = query.eq("status", filters.status);
   if (filters.type) query = query.eq("type", filters.type);

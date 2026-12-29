@@ -51,7 +51,7 @@ export function ticketLines(o: Order, restaurant: {
   }
   const refunded = o.refunded || o.paymentStatus === "refunded";
   const paid = o.paymentStatus === "paid" || o.paymentStatus === "demo_paid";
-  const payLabel = refunded ? "Hyvitetty" : o.paymentStatus === "demo_paid" ? "Testimaksu" : "Maksettu verkossa";
+  const payLabel = refunded ? "Hyvitetty" : o.loyaltyReward && o.total === 0 ? "Kanta-asiakaspalkinto" : o.paymentStatus === "demo_paid" ? "Testimaksu" : "Maksettu verkossa";
 
   return [
     "",

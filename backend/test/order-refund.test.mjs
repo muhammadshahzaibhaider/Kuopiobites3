@@ -20,6 +20,9 @@ test('lost create response is repaired from existing provider refunds without an
 test('old unbound operations fail closed after idempotency retention',async()=>{
  await assert.rejects(()=>requestOrderRefund(order,deps({reserve:async()=>({refund_id:null,created_at:'2020-01-01'}),create:async()=>assert.fail()})),/recoveryRequired/);
 });
+test('an existing partial refund cannot be mistaken for an admin full refund',async()=>{
+ await assert.rejects(()=>requestOrderRefund(order,deps({list:async()=>({data:[{...refund,amount:400}],has_more:false}),create:async()=>assert.fail()})),/partialRefundExists/);
+});
 test('wrong intent, amount and currency cannot be recorded as this refund',async()=>{
  for(const bad of [{...refund,payment_intent:'pi_wrong'},{...refund,amount:999},{...refund,currency:'usd'}])
   await assert.rejects(()=>requestOrderRefund(order,deps({create:async()=>bad,record:async()=>assert.fail()})),/refundMismatch/);
@@ -43,4 +46,12 @@ test('refund webhook cannot acknowledge a known order with unresolved session bi
   findOrder:async()=>null,sessions:async()=>[{id:'cs_original',metadata:{order_id:order.id}}],
   knownOrder:async()=>order,recover:async()=>assert.fail(),record:async()=>assert.fail(),
  }),/sessionBindingFailed/);
+});
+test('a verified partial refund webhook is recorded',async()=>{
+ let recorded;
+ await reconcileRefundEvent({...refund,amount:400,status:'succeeded'}, {
+  findOrder:async()=>order,sessions:async()=>[],knownOrder:async()=>null,
+  recover:async()=>assert.fail(),record:async(_id,r)=>{recorded=r.amount},
+ });
+ assert.equal(recorded,400);
 });

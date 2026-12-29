@@ -185,7 +185,7 @@ export default function NewOrderAlert({
 
               <div className="rounded-2xl border border-cherry/10 bg-white/70 p-3.5">
                 <p className="text-[10px] font-black uppercase tracking-[0.18em] text-cherry/40">Payment</p>
-                <p className="mt-1 text-sm font-black text-cherry">{paid ? (order.paymentStatus === "demo_paid" ? "Demo payment" : "Paid online") : "Awaiting payment"}</p>
+                <p className="mt-1 text-sm font-black text-cherry">{paid ? (order.loyaltyReward && order.total === 0 ? "Loyalty reward — no payment due" : order.paymentStatus === "demo_paid" ? "Demo payment" : "Paid online") : "Awaiting payment"}</p>
                 <p className="text-[11px] font-semibold text-cherry/50">{eur(order.total)} · {order.type === "delivery" ? "delivery" : "pickup"}</p>
               </div>
             </div>

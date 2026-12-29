@@ -117,7 +117,7 @@ interface ShopCtx {
   dismissCartIssues: () => void;
 
   orders: Order[];
-  startCheckout: (o: Omit<Order, "id" | "createdAt" | "paymentId" | "paymentStatus"> & { lang?: Lang; code?: string; redeemStreak?: boolean }) => Promise<{ mode: "stripe" | "demo"; url?: string; sessionId?: string; orderId?: string; order?: Order }>;
+  startCheckout: (o: Omit<Order, "id" | "createdAt" | "paymentId" | "paymentStatus"> & { lang?: Lang; code?: string; redeemStreak?: boolean }) => Promise<{ mode: "stripe" | "demo" | "reward"; url?: string; sessionId?: string; orderId?: string; order?: Order }>;
   placeOrder: (o: Omit<Order, "id" | "createdAt" | "paymentId" | "paymentStatus">) => Promise<Order>;
   setOrderStatus: (id: string, s: OrderStatus) => Promise<boolean>;
   setOrderReadyTime: (id: string, minutes: number | null) => Promise<Order | null>;
@@ -1080,8 +1080,9 @@ export function ShopProvider({ children }: { children: React.ReactNode }) {
       orderFeed.invalidate();
       setOrders((p) => p.filter((x) => x.id !== upd.id));
       return true;
-    } catch {
-      toast("Refund could not be completed", "err");
+    } catch (error) {
+      const code = error instanceof Error ? error.message : "";
+      toast(code === "payment.partialRefundExists" ? "This order already has a partial refund. Refund any remaining amount in Stripe." : "Refund could not be completed", "err");
       return false;
     }
   };

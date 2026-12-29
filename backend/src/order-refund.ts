@@ -6,6 +6,12 @@ export function validateFullRefund(order: Order, refund: Stripe.Refund): void {
   if (intent !== order.paymentId || refund.amount !== Math.round(order.total * 100) || refund.currency !== "eur")
     throw new Error("payment.refundMismatch");
 }
+export function validateRefundEvent(order: Order, refund: Stripe.Refund): void {
+  const intent = typeof refund.payment_intent === "string" ? refund.payment_intent : refund.payment_intent?.id;
+  if (intent !== order.paymentId || !Number.isSafeInteger(refund.amount) || refund.amount <= 0 ||
+      refund.amount > Math.round(order.total * 100) || refund.currency !== "eur")
+    throw new Error("payment.refundMismatch");
+}
 /** Persist intent before contacting Stripe; recover lost responses before creating anything. */
 export async function requestOrderRefund(order: Order, deps: {
   reserve: () => Promise<RefundOperation>;
@@ -20,7 +26,9 @@ export async function requestOrderRefund(order: Order, deps: {
   else {
     const prior = await deps.list();
     if (prior.has_more) throw new Error("payment.recoveryRequired");
-    refund = prior.data.find((r) => r.status !== "failed" && r.status !== "canceled");
+    const active = prior.data.filter((r) => r.status !== "failed" && r.status !== "canceled");
+    refund = active.find((r) => r.amount === Math.round(order.total * 100));
+    if (!refund && active.length) throw new Error("payment.partialRefundExists");
     if (!refund) {
       // Stripe may prune an idempotency key after 24 hours. Require review of older uncertainty.
       if (Date.now() - Date.parse(operation.created_at) > 23 * 60 * 60_000)
@@ -58,6 +66,6 @@ export async function reconcileRefundEvent(refund: Stripe.Refund, deps: {
     }
   }
   if (!order) return; // Refund belongs to another application in the same Stripe account.
-  validateFullRefund(order, refund);
+  validateRefundEvent(order, refund);
   await deps.record(order.id, refund);
 }

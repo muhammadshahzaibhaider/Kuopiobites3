@@ -260,7 +260,7 @@ export function OrdersView({ mode }: { mode: "queue" | "history" | "refunds" }) 
     ) },
     {
       key: "total", label: "Total", sort: (o) => o.total,
-      render: (o) => <span className="font-black tabular-nums">{eur(o.total)}</span>,
+      render: (o) => <span className="font-black tabular-nums">{eur(o.total)} {o.loyaltyReward && <Pill tone="gold">Loyalty reward</Pill>}</span>,
     },
     { key: "ready", label: "Ready estimate", hideMd: true, sort: (o) => o.estimatedReadyAt ?? 0, render: (o) => o.estimatedReadyAt ? <span className="whitespace-nowrap text-xs font-bold text-cherry/60">{new Intl.DateTimeFormat("fi-FI", { timeZone: "Europe/Helsinki", hour: "2-digit", minute: "2-digit" }).format(o.estimatedReadyAt)}</span> : <span className="text-xs text-cherry/35">—</span> },
     {
@@ -453,6 +453,7 @@ export function OrdersView({ mode }: { mode: "queue" | "history" | "refunds" }) 
               <div className="flex flex-wrap gap-1.5">{[10, 15, 20, 30, 45].map((minutes) => <button key={minutes} type="button" onClick={() => setReadyMinutes(String(minutes))} className="min-h-[34px] rounded-lg border border-cherry/15 bg-cream px-2.5 text-xs font-black text-cherry">+{minutes} min</button>)}</div>
             </section>
             <dl className="space-y-1 rounded-xl border border-cherry/10 bg-cream p-3">
+              {detail.loyaltyReward && <div className="font-black text-gold-deep">Loyalty reward{detail.total === 0 ? " — no payment due" : ""}</div>}
               <div className="flex justify-between"><dt>Subtotal</dt><dd className="tabular-nums">{eur(detail.subtotal)}</dd></div>
               <div className="flex justify-between"><dt>Delivery</dt><dd className="tabular-nums">{detail.deliveryFee ? eur(detail.deliveryFee) : detail.discount?.freeDelivery ? "Free" : "—"}</dd></div>
               {detail.discount && detail.discount.amount > 0 && <div className="flex justify-between text-[#2e7d32]"><dt>− {detail.discount.title}</dt><dd>−{eur(detail.discount.amount)}</dd></div>}

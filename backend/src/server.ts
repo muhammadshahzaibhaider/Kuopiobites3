@@ -19,7 +19,7 @@ import {
   claimFeedbackPrompt, eligibleFeedback, feedbackPageSchema, feedbackPromptSchema, feedbackSchema,
   readFeedback, submitFeedback,
 } from "./order-feedback";
-import { loadEditableSettings, loadMenuToppings, readUserStreak, readWalkInClaims, saveSettings, writeUserStreak } from "./supabase-settings";
+import { loadEditableSettings, loadMenuToppings, readUserStreak, readWalkInClaims, saveSettings } from "./supabase-settings";
 import { sanitizeToppingGroups } from "./lib/v3";
 import {
   clearSessionCookies, currentAuth, customerRow, ensureCsrfCookie, ensureCustomerRow, issueCustomerSession, issueStaffSession,
@@ -28,7 +28,7 @@ import {
 } from "./auth";
 import { effectiveItems, loadSettings, orderStatus, priceCart, priceLines, includedVat, round2, validateOrder } from "./logic";
 import { publicWebsiteNotice, readWebsiteNotice, saveWebsiteNotice, websiteNoticeSaveSchema } from "./website-notice";
-import { applyPaidOrder, pendingWalkInClaim, qualifiesForStreakStamp, streakFreeAmount } from "./streak";
+import { pendingWalkInClaim } from "./streak";
 import { openInfo, slotsFor } from "./lib/hours";
 import { routingAddress } from "./delivery";
 import { checkoutFingerprint } from "./checkout-attempt";
@@ -518,18 +518,19 @@ app.post("/api/auth/logout", wrap(async (req, res) => {
 app.post("/api/cart/price", wrap(async (req, res) => {
   const b = priceRequestSchema.parse(req.body);
   const settings = await loadSettings();
-  const quote = await priceLines(settings, b.lines, b.type, b.lang, b.code, undefined, b.address);
+  const rewardRequested = req.query.reward === "1";
+  const quote = await priceLines(rewardRequested ? { ...settings, offers: [] } : settings, b.lines, b.type, b.lang, rewardRequested ? undefined : b.code, undefined, b.address);
   if (req.query.reward === "1") {
     const auth = currentAuth(req);
     if (auth?.scope !== "customer") return fail(res, 401, "auth.required");
     const cfg = settings.orderStreak;
     const ready = cfg.enabled && (await readUserStreak(auth.sub)).rewardReady;
-    const free = ready ? streakFreeAmount(quote.lines.filter(l => l.unitPrice !== null) as CartLine[], cfg.rewardItemId) : 0;
-    if (!free || quote.total <= free) return fail(res, 400, free ? "streak.needOtherItems" : "streak.notReady");
+    const free = ready ? Math.min(quote.total, cfg.rewardLimit ?? 20) : 0;
+    if (!free) return fail(res, 400, "streak.notReady");
     quote.total = round2(quote.total - free);
     quote.vat = includedVat(quote.total, settings.vatRate);
     quote.discount = { ...quote.discount, amount: round2((quote.discount?.amount ?? 0) + free),
-      title: b.lang === "fi" ? cfg.rewardNameFi : cfg.rewardNameEn };
+      title: b.lang === "fi" ? "Kanta-asiakaspalkinto" : "Loyalty reward" };
   }
   ok(res, { ...quote, rewardApplied: req.query.reward === "1" });
 }));
@@ -607,19 +608,18 @@ async function createPendingOrder(req: Request, body: z.infer<typeof customerOrd
   }
   validateDeliveryAddress(body.type, body.address);
   const settings = await loadSettings({ checkout: true });
-  const priced = await validateOrder(settings, { type: body.type, lines: body.lines as CartLine[], scheduled: body.scheduled, lang: body.lang, code: body.code, address: body.address });
+  const priced = await validateOrder(body.redeemStreak ? { ...settings, offers: [] } : settings, { type: body.type, lines: body.lines as CartLine[], scheduled: body.scheduled, lang: body.lang, code: body.redeemStreak ? undefined : body.code, address: body.address });
   let redeemStreak = false;
   if (body.redeemStreak) {
     const streakCfg = settings.orderStreak;
     const streak = await readUserStreak(auth.sub);
-    const free = streakCfg.enabled && streak.rewardReady ? streakFreeAmount(priced.lines, streakCfg.rewardItemId) : 0;
+    const free = streakCfg.enabled && streak.rewardReady ? Math.min(priced.total, streakCfg.rewardLimit ?? 20) : 0;
     if (!streakCfg.enabled || !streak.rewardReady || free <= 0) throw new Error("streak.notReady");
     const nextTotal = round2(priced.total - free);
-    if (nextTotal <= 0) throw new Error("streak.needOtherItems");
     priced.total = nextTotal;
     priced.vat = includedVat(nextTotal, settings.vatRate);
     priced.discount = {
-      title: body.lang === "fi" ? streakCfg.rewardNameFi : streakCfg.rewardNameEn,
+      title: body.lang === "fi" ? "Kanta-asiakaspalkinto" : "Loyalty reward",
       amount: round2((priced.discount?.amount ?? 0) + free),
       offerId: priced.discount?.offerId,
       freeDelivery: priced.discount?.freeDelivery,
@@ -627,8 +627,8 @@ async function createPendingOrder(req: Request, body: z.infer<typeof customerOrd
     redeemStreak = true;
   }
   if (!body.scheduled && !openInfo(settings.hours).open) throw new Error("order.closed");
-  if (body.type === "delivery" && priced.total < settings.minOrder) throw new Error("order.minOrder");
-  if (priced.total <= 0) throw new Error("payment.amountInvalid");
+  if (body.type === "delivery" && !redeemStreak && priced.total < settings.minOrder) throw new Error("order.minOrder");
+  if (priced.total <= 0 && !redeemStreak) throw new Error("payment.amountInvalid");
   // New clients require the reviewed amount. Preserve the legacy API and
   // previously bound checkout retries. Never use the client amount for pricing.
   if (req.get("X-Quoted-Total") === "1" && round2(body.total) !== priced.total)
@@ -646,7 +646,7 @@ async function createPendingOrder(req: Request, body: z.infer<typeof customerOrd
     lines: priced.lines, subtotal: priced.subtotal, deliveryFee: priced.deliveryFee, discount: priced.discount,
     total: priced.total, vat: priced.vat, scheduled: body.scheduled, paymentStatus: "pending", userId: auth.sub,
   } as Order;
-  const { data: reservation, error } = await supabaseDb.rpc("create_checkout_order", {
+  const { data: reservation, error } = await supabaseDb.rpc(redeemStreak && priced.total === 0 ? "create_free_reward_order" : "create_checkout_order", {
     p_attempt: attempt, p_hash: requestHash, p_redeem: redeemStreak, p_capacity: settings.preorder.capacity ?? null,
     p_order: {
       id: order.id,
@@ -693,15 +693,15 @@ async function createPendingOrder(req: Request, body: z.infer<typeof customerOrd
 
 }
 
-async function recordPaidStreak(order: Order): Promise<void> {
-  if (!order.userId) return;
-  try { await clearCart(order.userId); } catch { /* cart wipe must not block paid */ }
-  const settings = await loadSettings();
-  if (!settings.orderStreak.enabled) return;
-  const current = await readUserStreak(order.userId);
-  const qualifies = qualifiesForStreakStamp(Number(order.total));
-  if (!qualifies && current.pendingRedeemOrderId !== order.id) return;
-  await writeUserStreak(order.userId, applyPaidOrder(current, order.id, settings.orderStreak.target, qualifies), current);
+async function finalizeDemoOrder(order: Order): Promise<Order> {
+  if (order.paymentStatus === "pending") {
+    const { error } = await supabaseDb.rpc("finalize_demo_checkout", { p_order_id: order.id });
+    if (error) throw error;
+  }
+  const saved = await getOrder(order.id);
+  if (!saved || (saved.paymentStatus !== "demo_paid" && !(saved.loyaltyReward && saved.total === 0 && saved.paymentStatus === "paid")))
+    throw new Error("payment.attemptFinished");
+  return saved;
 }
 
 const stripeClient = CFG.stripeSecretKey ? new Stripe(CFG.stripeSecretKey) : null;
@@ -709,18 +709,33 @@ const stripeClient = CFG.stripeSecretKey ? new Stripe(CFG.stripeSecretKey) : nul
 app.post("/api/checkout/session", orderLimiter, requireCustomer, wrap(async (req, res) => {
   const body = customerOrderSchema.parse(req.body);
   if (stripeClient && !body.attemptId) return fail(res, 400, "payment.attemptRequired");
-  if (!stripeClient) {
+  if (!stripeClient && !body.redeemStreak) {
     if (!CFG.allowDemoPayments) return fail(res, 503, "payment.unavailable");
     const created = await createPendingOrder(req, body);
-    const demo = { ...created.order, paymentStatus: "demo_paid" } as Order;
-    const { error } = await supabaseDb.from("orders").update({ payment_status: "paid", payment_ref: `demo:${randomBytes(8).toString("hex")}` }).eq("id", demo.id);
-    if (error) throw error;
-    await recordPaidStreak(demo);
+    const demo = await finalizeDemoOrder(created.order);
     ok(res, { mode: "demo", order: { ...demo, status: orderStatus(demo) } });
     return;
   }
   const created = await createPendingOrder(req, body);
   const order = created.order;
+  if (body.redeemStreak && order.total === 0 && order.paymentStatus === "paid") {
+    return ok(res, { mode: "reward", order: withStatus(order) });
+  }
+  if (!stripeClient && CFG.allowDemoPayments && body.redeemStreak) {
+    const saved = await finalizeDemoOrder(order);
+    return ok(res, { mode: "demo", order: withStatus(saved) });
+  }
+  if (!stripeClient) {
+    if (order.paymentStatus === "pending" && !order.checkoutSessionId) {
+      const cleanup = await processCheckoutCommand({
+        p_event_id: `checkout-unavailable-${order.id}`, p_event_type: "checkout.creation_failed", p_order_id: order.id,
+        p_session_id: null, p_payment_intent_id: null, p_amount_total: null,
+        p_currency: null, p_payment_status: "unpaid", p_session_status: "creation_failed",
+      });
+      if (cleanup.ignored) throw new Error("payment.recoveryRequired");
+    }
+    return fail(res, 503, "payment.unavailable");
+  }
   let session: Stripe.Checkout.Session;
   if (order.checkoutSessionId) {
     session = await stripeClient.checkout.sessions.retrieve(order.checkoutSessionId);
@@ -732,14 +747,14 @@ app.post("/api/checkout/session", orderLimiter, requireCustomer, wrap(async (req
       session = await openCheckoutSession(order, CFG.publicWebUrl, !!created.reused,
         (params, options) => stripeClient.checkout.sessions.create(params, options));
     } catch (error) {
-      if (!(error instanceof Error) || error.message !== "payment.creationExpired") throw error;
+      if (!(error instanceof Error) || !["payment.creationExpired", "payment.amountTooSmall"].includes(error.message)) throw error;
       const cleanup = await processCheckoutCommand({
         p_event_id: `checkout-create-failed-${order.id}`, p_event_type: "checkout.creation_failed", p_order_id: order.id,
         p_session_id: null, p_payment_intent_id: null, p_amount_total: null,
         p_currency: null, p_payment_status: "unpaid", p_session_status: "creation_failed",
       });
       if (cleanup.ignored) throw new Error("payment.recoveryRequired");
-      throw new Error("payment.attemptExpired");
+      throw new Error(error.message === "payment.amountTooSmall" ? error.message : "payment.attemptExpired");
     }
     const { data, error } = await supabaseDb.from("orders").update({
       payment_ref: session.id, checkout_session_id: session.id,
@@ -774,10 +789,7 @@ app.post("/api/orders", orderLimiter, requireCustomer, wrap(async (req, res) => 
   if (!CFG.allowDemoPayments) return fail(res, 503, "payment.required");
   const body = customerOrderSchema.parse(req.body);
   const created = await createPendingOrder(req, body);
-  const order = { ...created.order, paymentStatus: "demo_paid" } as Order;
-  const { error } = await supabaseDb.from("orders").update({ payment_status: "paid", payment_ref: `demo:${randomBytes(8).toString("hex")}` }).eq("id", order.id);
-  if (error) throw error;
-  await recordPaidStreak(order);
+  const order = await finalizeDemoOrder(created.order);
   ok(res, { ...order, status: orderStatus(order) }, 201);
 }));
 
@@ -858,6 +870,11 @@ app.patch("/api/orders/:id/status", requireStaff("kitchen"), wrap(async (req, re
         if (error) throw error;
         return data === true;
       }
+      if (status === "cancelled") {
+        const { data, error } = await supabaseDb.rpc("cancel_paid_order", { p_order_id: orderId, p_expected: expected });
+        if (error) throw error;
+        return data === true;
+      }
       const { data, error } = await supabaseDb.from("orders").update({ status })
         .eq("id", orderId).eq("payment_status", "paid").eq("status", expected).select("id");
       if (error) throw error;
@@ -890,6 +907,8 @@ app.post("/api/orders/:id/refund", requireStaff("manager"), wrap(async (req, res
   if (!order) return fail(res, 404, "order.notFound");
   if (order.refunded) return ok(res, order);
   if (order.paymentStatus === "demo_paid" && CFG.allowDemoPayments) {
+    const { error } = await supabaseDb.rpc("refund_demo_order", { p_order_id: id });
+    if (error) throw error;
     order.refunded = true; order.paymentStatus = "refunded"; order.statusOverride = "completed";
   } else {
     if (!stripeClient || !order.paymentId) return fail(res, 503, "payment.unavailable");
@@ -909,10 +928,6 @@ app.post("/api/orders/:id/refund", requireStaff("manager"), wrap(async (req, res
     if (refund.status === "failed" || refund.status === "canceled") return fail(res, 502, "payment.refundFailed");
     if (refund.status !== "succeeded") return fail(res, 409, "payment.refundPending");
     order.refunded = true; order.paymentStatus = "refunded"; order.statusOverride = "completed";
-  }
-  if (order.paymentId === undefined && CFG.allowDemoPayments) {
-    const { error } = await supabaseDb.from("orders").update({ payment_status: "refunded", status: "completed" }).eq("id", id).eq("payment_status", "paid");
-    if (error) throw error;
   }
   const staff = authStaff(req);
   logActivity(staff.username, staff.role, `order ${id} refunded`);
@@ -1446,6 +1461,18 @@ app.get("/api/customers", requireStaff("manager"), wrap(async (_req, res) => {
     orderCount: metrics.get(customer.id)?.orderCount ?? 0,
     lifetimeSpend: Math.round((metrics.get(customer.id)?.lifetimeSpend ?? 0) * 100) / 100,
   })));
+}));
+
+app.put("/api/customers/:id/streak", requireStaff("manager"), wrap(async (req, res) => {
+  const id = z.string().uuid().parse(req.params.id);
+  const body = z.object({ count: z.number().int().min(0).max(20), reason: z.string().trim().min(3).max(200) }).strict().parse(req.body);
+  const { data, error } = await supabaseDb.rpc("adjust_loyalty_stamps", {
+    p_customer: id, p_staff: currentAuth(req)!.sub, p_count: body.count, p_reason: body.reason,
+  });
+  if (error) throw error;
+  const staff = authStaff(req);
+  logActivity(staff.username, staff.role, `loyalty balance adjusted for ${id}: ${body.count}; ${body.reason}`);
+  ok(res, data);
 }));
 
 app.get("/api/admin/dashboard", requireStaff("kitchen"), wrap(async (req, res) => {
