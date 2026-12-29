@@ -6,29 +6,51 @@ export function validateFullRefund(order: Order, refund: Stripe.Refund): void {
   if (intent !== order.paymentId || refund.amount !== Math.round(order.total * 100) || refund.currency !== "eur")
     throw new Error("payment.refundMismatch");
 }
+export function validateRefundEvent(order: Order, refund: Stripe.Refund): void {
+  const intent = typeof refund.payment_intent === "string" ? refund.payment_intent : refund.payment_intent?.id;
+  if (intent !== order.paymentId || !Number.isSafeInteger(refund.amount) || refund.amount <= 0 ||
+      refund.amount > Math.round(order.total * 100) || refund.currency !== "eur")
+    throw new Error("payment.refundMismatch");
+}
 /** Persist intent before contacting Stripe; recover lost responses before creating anything. */
 export async function requestOrderRefund(order: Order, deps: {
   reserve: () => Promise<RefundOperation>;
   retrieve: (id: string) => Promise<Stripe.Refund>;
   list: () => Promise<{ data: Stripe.Refund[]; has_more: boolean }>;
-  create: () => Promise<Stripe.Refund>;
+  create: (amount: number) => Promise<Stripe.Refund>;
+  bind: (id: string) => Promise<void>;
   record: (refund: Stripe.Refund) => Promise<void>;
 }): Promise<Stripe.Refund> {
   const operation = await deps.reserve();
-  let refund: Stripe.Refund | undefined;
-  if (operation.refund_id) refund = await deps.retrieve(operation.refund_id);
-  else {
-    const prior = await deps.list();
-    if (prior.has_more) throw new Error("payment.recoveryRequired");
-    refund = prior.data.find((r) => r.status !== "failed" && r.status !== "canceled");
-    if (!refund) {
-      // Stripe may prune an idempotency key after 24 hours. Require review of older uncertainty.
-      if (Date.now() - Date.parse(operation.created_at) > 23 * 60 * 60_000)
-        throw new Error("payment.recoveryRequired");
-      refund = await deps.create();
-    }
+  const prior = await deps.list();
+  if (prior.has_more) throw new Error("payment.recoveryRequired");
+  const active = prior.data.filter((r) => r.status !== "failed" && r.status !== "canceled");
+  for (const item of active) validateRefundEvent(order, item);
+  let refund = operation.refund_id
+    ? await deps.retrieve(operation.refund_id)
+    : active.find((item) => item.metadata?.admin_full_refund === order.id ||
+        (item.amount === Math.round(order.total * 100) && item.metadata?.order_id === order.id));
+  if (refund) validateRefundEvent(order, refund);
+  for (const item of active) {
+    if (item.id !== refund?.id && item.status === "succeeded") await deps.record(item);
   }
-  validateFullRefund(order, refund);
+  if (!refund) {
+    if (active.some((item) => item.status !== "succeeded")) throw new Error("payment.refundPending");
+    const remaining = Math.round(order.total * 100) - active.reduce((sum, item) => sum + item.amount, 0);
+    if (remaining < 0) throw new Error("payment.refundMismatch");
+    if (remaining === 0) {
+      const last = active.at(-1);
+      if (!last) throw new Error("payment.refundMismatch");
+      return last;
+    }
+    // Stripe may prune an idempotency key after 24 hours. Require review of older uncertainty.
+    if (Date.now() - Date.parse(operation.created_at) > 23 * 60 * 60_000)
+      throw new Error("payment.recoveryRequired");
+    refund = await deps.create(remaining);
+    validateRefundEvent(order, refund);
+    if (refund.amount !== remaining) throw new Error("payment.refundMismatch");
+  }
+  await deps.bind(refund.id);
   await deps.record(refund);
   return refund;
 }
@@ -58,6 +80,6 @@ export async function reconcileRefundEvent(refund: Stripe.Refund, deps: {
     }
   }
   if (!order) return; // Refund belongs to another application in the same Stripe account.
-  validateFullRefund(order, refund);
+  validateRefundEvent(order, refund);
   await deps.record(order.id, refund);
 }

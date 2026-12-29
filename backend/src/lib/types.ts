@@ -109,6 +109,7 @@ export interface Order {
   statusOverride?: OrderStatus;
   status?: OrderStatus;
   refunded?: boolean;
+  loyaltyReward?: boolean;
   paymentStatus?: "pending" | "paid" | "failed" | "refunded" | "demo_paid";
   paymentId?: string;
   checkoutSessionId?: string;
@@ -285,6 +286,8 @@ export interface Settings {
   orderStreak: {
     enabled: boolean;
     target: number;
+    minimumPaid?: number;
+    rewardLimit?: number;
     rewardItemId: string;
     rewardNameEn: string;
     rewardNameFi: string;

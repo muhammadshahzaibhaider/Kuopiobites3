@@ -10,18 +10,21 @@ export default function OrderStreak({ compact = false, walkIn = false }: { compa
   const { t, lang } = useLang();
   const cfg = settings.orderStreak;
   const [status, setStatus] = useState<OrderStreakStatus | null>(null);
+  const [loadError, setLoadError] = useState(false);
   const [note, setNote] = useState("");
   const [sending, setSending] = useState(false);
 
   const reload = () => {
     if (!user || !cfg?.enabled) { setStatus(null); return; }
-    apiAccountStreak().then(setStatus).catch(() => setStatus(null));
+    setLoadError(false);
+    apiAccountStreak().then(setStatus).catch(() => { setStatus(null); setLoadError(true); });
   };
 
   useEffect(() => {
     if (!user || !cfg?.enabled) { setStatus(null); return; }
     let live = true;
-    apiAccountStreak().then((row) => { if (live) setStatus(row); }).catch(() => { if (live) setStatus(null); });
+    setLoadError(false);
+    apiAccountStreak().then((row) => { if (live) setStatus(row); }).catch(() => { if (live) { setStatus(null); setLoadError(true); } });
     return () => { live = false; };
   }, [user, cfg?.enabled]);
 
@@ -53,6 +56,11 @@ export default function OrderStreak({ compact = false, walkIn = false }: { compa
     <section className="rounded-3xl border border-gold/40 bg-cream-deep p-6 shadow-card">
       <p className="font-script text-xl text-gold-deep -rotate-1">{t("streak.kicker")}</p>
       <h3 className="font-display text-2xl font-black text-cherry">{t("streak.title")}</h3>
+      {user && (loadError || !status) ? (
+        <div className="mt-4 text-sm font-bold text-cherry/70" role="status">
+          {loadError ? <>{t("streak.loadError")} <button type="button" className="underline" onClick={reload}>{t("streak.retry")}</button></> : t("streak.loading")}
+        </div>
+      ) : <>
       <p className="mt-2 text-sm font-bold text-cherry/70">
         {ready ? t("streak.ready").replace("{item}", reward) : t("streak.blurb").replace("{n}", String(target)).replace("{item}", reward)}
       </p>
@@ -83,8 +91,9 @@ export default function OrderStreak({ compact = false, walkIn = false }: { compa
       {user && !ready && (
         <p className="mt-4 text-xs font-bold uppercase tracking-wide text-cherry/50">{count}/{target}</p>
       )}
+      </>}
 
-      {walkIn && !compact && (
+      {walkIn && !compact && (!user || Boolean(status)) && (
         <div className="mt-5 border-t border-gold/30 pt-4">
           <p className="font-black text-cherry">{t("streak.walkin")}</p>
           <p className="mt-1 text-sm font-bold text-cherry/70">{t("streak.walkinBlurb")}</p>

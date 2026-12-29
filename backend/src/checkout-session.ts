@@ -40,6 +40,9 @@ export async function openCheckoutSession(order: Order, webUrl: string, reused: 
       }
     }
     if (expiryRejected(error)) throw new Error("payment.creationExpired");
+    const providerError = error as Partial<Stripe.errors.StripeError> | null;
+    if (!reused && providerError?.type === "StripeInvalidRequestError" && providerError.code === "amount_too_small")
+      throw new Error("payment.amountTooSmall");
     throw error;
   }
 }

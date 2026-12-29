@@ -2,13 +2,15 @@ export const STREAK_TARGET = 7;
 /** Online paid orders below this total (€) do not fill a streak stamp. */
 export const STREAK_MIN_TOTAL = 10;
 
-export function qualifiesForStreakStamp(total: number): boolean {
-  return Number.isFinite(total) && total >= STREAK_MIN_TOTAL;
+export function qualifiesForStreakStamp(total: number, minimum = STREAK_MIN_TOTAL): boolean {
+  return Number.isFinite(total) && total >= minimum;
 }
 
 export type OrderStreakCfg = {
   enabled: boolean;
   target: number;
+  minimumPaid: number;
+  rewardLimit: number;
   rewardItemId: string;
   rewardNameEn: string;
   rewardNameFi: string;
@@ -19,11 +21,17 @@ export type StreakState = {
   rewardReady: boolean;
   lastOrderId?: string;
   pendingRedeemOrderId?: string;
+  carriedCount?: number;
+  extraRewards?: number;
+  returnedReward?: boolean;
+  deferredReversals?: number;
 };
 
 export const DEFAULT_ORDER_STREAK: OrderStreakCfg = {
   enabled: true,
   target: STREAK_TARGET,
+  minimumPaid: 10,
+  rewardLimit: 20,
   rewardItemId: "",
   rewardNameEn: "Free pizza",
   rewardNameFi: "Ilmainen pizza",
@@ -34,9 +42,13 @@ export const EMPTY_STREAK: StreakState = { count: 0, rewardReady: false };
 export function normalizeStreakCfg(raw: unknown): OrderStreakCfg {
   const value = raw && typeof raw === "object" ? raw as Record<string, unknown> : {};
   const target = Number(value.target);
+  const minimumPaid = Number(value.minimumPaid);
+  const rewardLimit = Number(value.rewardLimit);
   return {
     enabled: value.enabled !== false,
     target: Number.isFinite(target) ? Math.min(20, Math.max(2, Math.round(target))) : STREAK_TARGET,
+    minimumPaid: value.minimumPaid != null && Number.isFinite(minimumPaid) ? Math.round(Math.min(1000, Math.max(0, minimumPaid)) * 100) / 100 : 10,
+    rewardLimit: value.rewardLimit != null && Number.isFinite(rewardLimit) ? Math.round(Math.min(1000, Math.max(0, rewardLimit)) * 100) / 100 : 20,
     rewardItemId: typeof value.rewardItemId === "string" ? value.rewardItemId.slice(0, 60) : "",
     rewardNameEn: typeof value.rewardNameEn === "string" ? value.rewardNameEn.slice(0, 80) : DEFAULT_ORDER_STREAK.rewardNameEn,
     rewardNameFi: typeof value.rewardNameFi === "string" ? value.rewardNameFi.slice(0, 80) : DEFAULT_ORDER_STREAK.rewardNameFi,
@@ -52,6 +64,10 @@ export function normalizeStreakState(raw: unknown): StreakState {
     rewardReady: typeof value.rewardReady === "boolean" ? value.rewardReady : count >= STREAK_TARGET,
     lastOrderId: typeof value.lastOrderId === "string" ? value.lastOrderId : undefined,
     pendingRedeemOrderId: typeof value.pendingRedeemOrderId === "string" ? value.pendingRedeemOrderId : undefined,
+    carriedCount: Number.isInteger(value.carriedCount) && Number(value.carriedCount) >= 0 ? Number(value.carriedCount) : undefined,
+    extraRewards: Number.isInteger(value.extraRewards) && Number(value.extraRewards) >= 0 ? Number(value.extraRewards) : undefined,
+    returnedReward: value.returnedReward === true ? true : undefined,
+    deferredReversals: Number.isInteger(value.deferredReversals) && Number(value.deferredReversals) >= 0 ? Number(value.deferredReversals) : undefined,
   };
 }
 
@@ -59,7 +75,11 @@ export function normalizeStreakState(raw: unknown): StreakState {
 export function applyPaidOrder(state: StreakState, orderId: string, target: number, qualifies = true): StreakState {
   if (state.lastOrderId === orderId) return state;
   if (state.pendingRedeemOrderId === orderId) {
-    return { count: qualifies ? 1 : 0, rewardReady: false, lastOrderId: orderId };
+    const count = Math.min(target, (state.carriedCount ?? 0) + (qualifies ? 1 : 0));
+    if ((state.extraRewards ?? 0) > 0) {
+      return { count: target, rewardReady: true, carriedCount: count, extraRewards: state.extraRewards! - 1, returnedReward: true, lastOrderId: orderId };
+    }
+    return { count, rewardReady: count >= target, lastOrderId: orderId };
   }
   if (state.rewardReady) return { ...state, lastOrderId: orderId };
   const count = Math.min(target, state.count + 1);

@@ -146,13 +146,21 @@ before(() => {
  query(readFileSync(new URL("../../supabase/migrations/20261126120000_audit_privacy_status.sql",import.meta.url),"utf8"));
  query(readFileSync(new URL("../../supabase/migrations/20261126130000_checkout_reliability.sql",import.meta.url),"utf8"));
  query(readFileSync(new URL("../../supabase/migrations/20261126140000_reward_redemption_threshold.sql",import.meta.url),"utf8"));
+ query(readFileSync(new URL("../../supabase/migrations/20261229000000_configurable_streak_minimum.sql",import.meta.url),"utf8"));
+ query(readFileSync(new URL("../../supabase/migrations/20261229000100_free_reward_order.sql",import.meta.url),"utf8"));
+ query(readFileSync(new URL("../../supabase/migrations/20261229000200_partial_refund_receipts.sql",import.meta.url),"utf8"));
+ query(readFileSync(new URL("../../supabase/migrations/20261229000300_restore_cancelled_rewards.sql",import.meta.url),"utf8"));
+ query(readFileSync(new URL("../../supabase/migrations/20261229000400_loyalty_stamp_reversals.sql",import.meta.url),"utf8"));
+ query(readFileSync(new URL("../../supabase/migrations/20261229000500_local_demo_payment.sql",import.meta.url),"utf8"));
+ query("create table public.staff_users(id uuid primary key,active boolean not null default true,role text not null); grant all on public.staff_users to service_role;");
+ query(readFileSync(new URL("../../supabase/migrations/20261229000600_loyalty_adjustment_audit.sql",import.meta.url),"utf8"));
  query(readFileSync(new URL("../../supabase/migrations/20261203000300_accept_and_prepare.sql",import.meta.url),"utf8"));
  query(readFileSync(new URL("../../supabase/migrations/20261204132008_order_feedback.sql",import.meta.url),"utf8"));
  legacy = JSON.parse(query("select jsonb_agg(to_jsonb(o)) from public.orders o"));
 });
 beforeEach(() => {
  if (!enabled) return;
- query("truncate public.order_refunds,public.reservations,public.stripe_events,public.cart_items,public.order_items,public.orders,public.promotions,public.shop_settings cascade; insert into public.shop_settings(id,extra) values(true,'{\"orderStreak\":{\"enabled\":true,\"target\":7},\"orderStreaks\":{}}');");
+ query("truncate public.order_refunds,public.reservations,public.stripe_events,public.cart_items,public.order_items,public.orders,public.promotions,public.shop_settings cascade; insert into public.customers(id) values('11111111-1111-4111-8111-111111111111') on conflict do nothing; insert into public.shop_settings(id,extra) values(true,'{\"orderStreak\":{\"enabled\":true,\"target\":7},\"orderStreaks\":{}}');");
 });
 const dbTest = (name,fn) => test(name,{skip:!enabled},fn);
 function order(over={}) {
@@ -189,6 +197,15 @@ dbTest("valid payment atomically saves state, durable session, reward and receip
  const mapped=toApiOrder({...stored,order_items:[]});
  assert.equal(mapped.checkoutSessionId,o.checkout_session_id);assert.equal(mapped.paymentId,stored.payment_ref);
  assert.equal(processEvent(cmd(o)).paidSaved,true);assert.equal(streak().count,1);
+});
+dbTest("the configured minimum controls stamps for successful payments", () => {
+ query("update public.shop_settings set extra=jsonb_set(extra,'{orderStreak,minimumPaid}','15'::jsonb) where id=true");
+ const below=order({subtotal:14.99,total:14.99});
+ processEvent(cmd(below,{p_amount_total:1499}));
+ assert.equal(streak().count,undefined);
+ const threshold=order({subtotal:15,total:15});
+ processEvent(cmd(threshold,{p_amount_total:1500}));
+ assert.equal(streak().count,1);
 });
 dbTest("wrong amount, currency, session and absent binding do not mutate payment", () => {
  const o=order();
@@ -371,6 +388,41 @@ dbTest('reward reservation is atomic, retryable and exclusive across attempts',a
  assert.throws(()=>query(reserveStatement('KB-second',randomUUID(),{redeem:true})),/streak.reserved/);
  assert.equal(streak().pendingRedeemOrderId,'KB-reward');assert.equal(count('orders'),1);
 });
+dbTest('a zero-total reward creates one paid kitchen order without Stripe',async()=>{
+ query("update public.shop_settings set extra=jsonb_set(extra,'{orderStreaks}',"+quote({[user]:{count:7,rewardReady:true}})+"::jsonb)");
+ const attempt=randomUUID();
+ const sql=reserveStatement('KB-free',attempt,{redeem:true,discount:10,total:0}).replace('public.create_checkout_order','public.create_free_reward_order');
+ const results=await Promise.all(Array.from({length:4},()=>queryAsync(sql)));
+ assert.equal(new Set(results.map(r=>JSON.parse(r).id)).size,1);
+ assert.equal(count('orders'),1);
+ assert.equal(query("select payment_status||':'||payment_ref from public.orders where id='KB-free'"),'paid:loyalty');
+ assert.equal(streak().count,0);
+ assert.equal(streak().rewardReady,false);
+});
+dbTest('cancelling a paid reward restores it once and preserves later stamps',()=>{
+ query("update public.shop_settings set extra=jsonb_set(extra,'{orderStreaks}',"+quote({[user]:{count:7,rewardReady:true}})+"::jsonb)");
+ const free=reserveStatement('KB-return',randomUUID(),{redeem:true,discount:10,total:0}).replace('public.create_checkout_order','public.create_free_reward_order');
+ query(free);
+ const next=order(); processEvent(cmd(next)); assert.equal(streak().count,1);
+ assert.equal(query("set role service_role; select public.cancel_paid_order('KB-return','placed')"),'t');
+ assert.equal(query("set role service_role; select public.cancel_paid_order('KB-return','placed')"),'f');
+ assert.equal(streak().rewardReady,true); assert.equal(streak().carriedCount,1);
+ assert.equal(count('loyalty_reward_returns'),1);
+ const replacement=reserveStatement('KB-reuse',randomUUID(),{redeem:true,discount:10,total:0}).replace('public.create_checkout_order','public.create_free_reward_order');
+ query(replacement);
+ assert.equal(streak().count,1); assert.equal(streak().rewardReady,false);
+});
+dbTest('a restored reward is retained when another reward is already ready',()=>{
+ query("update public.shop_settings set extra=jsonb_set(extra,'{orderStreaks}',"+quote({[user]:{count:7,rewardReady:true}})+"::jsonb)");
+ const free=id=>reserveStatement(id,randomUUID(),{redeem:true,discount:10,total:0}).replace('public.create_checkout_order','public.create_free_reward_order');
+ query(free('KB-old-reward'));
+ for(let i=0;i<7;i++) {const paid=order();processEvent(cmd(paid));}
+ assert.equal(streak().rewardReady,true);
+ assert.equal(query("set role service_role; select public.cancel_paid_order('KB-old-reward','placed')"),'t');
+ assert.equal(streak().extraRewards,1);
+ query(free('KB-current-reward'));assert.equal(streak().rewardReady,true);
+ query(free('KB-restored-reward'));assert.equal(streak().rewardReady,false);assert.equal(streak().count,0);
+});
 dbTest('simultaneous preorder reservations cannot exceed the configured daily capacity',async()=>{
  const results=await Promise.allSettled([1,2].map(i=>queryAsync(reserveStatement('KB-cap-'+i,randomUUID(),{scheduled_for:'2030-01-06 12:00 Europe/Helsinki',capacity:1},{is_preorder:true}))));
  assert.equal(results.filter(r=>r.status==='fulfilled').length,1);assert.equal(count('orders'),1);
@@ -422,6 +474,62 @@ dbTest('refund mismatch never mutates order or operation state',()=>{
  const o=order({payment_status:'paid',payment_ref:'pi_refund'});
  assert.throws(()=>query("set role service_role; select public.record_order_refund("+[o.id,'re_wrong','succeeded','pi_wrong',1000,'eur'].map(quote).join(',')+")"),/refundMismatch/);
  assert.equal(row(o).payment_status,'paid');assert.equal(count('order_refunds'),0);
+});
+dbTest('partial refund events are idempotent and accumulate until fully refunded',()=>{
+ const o=order({payment_status:'paid',payment_ref:'pi_partial'});
+ const record=(id,amount,status='succeeded')=>query("set role service_role; select public.record_order_refund("+[o.id,id,status,'pi_partial',amount,'eur'].map(quote).join(',')+")");
+ record('re_first',400);record('re_first',400);
+ assert.equal(row(o).payment_status,'paid');
+ assert.equal(count('order_refund_events'),1);
+ assert.throws(()=>record('re_first',500),/refundMismatch/);
+ assert.throws(()=>record('re_excess',700),/refundMismatch/);
+ record('re_second',600);
+ assert.equal(row(o).payment_status,'refunded');
+ assert.equal(count('order_refund_events'),2);
+});
+dbTest('partial refund removes its stamp only after the paid balance falls below its original threshold',()=>{
+ const o=order({subtotal:15,total:15}); processEvent(cmd(o,{p_amount_total:1500}));
+ const record=(id,amount)=>query("set role service_role; select public.record_order_refund("+[o.id,id,'succeeded','pi_'+o.id,amount,'eur'].map(quote).join(',')+")");
+ assert.equal(streak().count,1);
+ record('re_below',500); assert.equal(streak().count,1);
+ record('re_cross',1); record('re_cross',1); assert.equal(streak().count,0);
+ assert.equal(query("select reversed from public.loyalty_stamp_credits where order_id="+quote(o.id)),'t');
+});
+dbTest('refunding an earlier stamp after its reward was used leaves the used reward intact',()=>{
+ const orders=Array.from({length:7},()=>order());
+ for(const o of orders) processEvent(cmd(o));
+ const redeemed=reserveStatement('KB-spent-reward',randomUUID(),{redeem:true,discount:10,total:0}).replace('public.create_checkout_order','public.create_free_reward_order');
+ query(redeemed); assert.equal(streak().count,0);
+ const o=orders[0]; query("set role service_role; select public.record_order_refund("+[o.id,'re_prior','succeeded','pi_'+o.id,1000,'eur'].map(quote).join(',')+")");
+ assert.equal(streak().count,0); assert.equal(streak().rewardReady,false);
+});
+dbTest('a refunded stamp waits for an already-reserved checkout to expire',()=>{
+ const orders=Array.from({length:7},()=>order());
+ for(const o of orders) processEvent(cmd(o));
+ query(reserveStatement('KB-pending-reward',randomUUID(),{redeem:true}));
+ const o=orders[0];
+ query("set role service_role; select public.record_order_refund("+[o.id,'re_pending','succeeded','pi_'+o.id,1000,'eur'].map(quote).join(',')+")");
+ assert.equal(streak().rewardReady,true); assert.equal(streak().deferredReversals,1);
+ const result=processEvent({p_event_id:'evt-abandon',p_event_type:'checkout.creation_failed',p_order_id:'KB-pending-reward',p_session_id:null,p_payment_intent_id:null,p_amount_total:null,p_currency:null,p_payment_status:'unpaid',p_session_status:'creation_failed'});
+ assert.equal(result.received,true);assert.equal(streak().count,6);assert.equal(streak().rewardReady,false);
+});
+dbTest('local demo payment and refund use the same idempotent stamp ledger',()=>{
+ query(reserveStatement('KB-demo-ledger',randomUUID()));
+ query("set role service_role; select public.finalize_demo_checkout('KB-demo-ledger')");
+ query("set role service_role; select public.finalize_demo_checkout('KB-demo-ledger')");
+ assert.equal(streak().count,1);assert.equal(count('loyalty_stamp_credits'),1);
+ query("set role service_role; select public.refund_demo_order('KB-demo-ledger')");
+ query("set role service_role; select public.refund_demo_order('KB-demo-ledger')");
+ assert.equal(streak().count,0);
+});
+dbTest('manual adjustment is atomic, audited and protects the adjusted cycle',()=>{
+ const staff='22222222-2222-4222-8222-222222222222';
+ query("insert into public.staff_users(id,role) values("+quote(staff)+",'manager') on conflict do nothing");
+ const paid=order();processEvent(cmd(paid));assert.equal(streak().count,1);
+ query("set role service_role; select public.adjust_loyalty_stamps("+[user,staff,3,'Corrected a walk-in'].map(quote).join(',')+")");
+ assert.equal(streak().count,3);assert.equal(count('loyalty_adjustments'),1);
+ query("set role service_role; select public.record_order_refund("+[paid.id,'re_adjusted','succeeded','pi_'+paid.id,1000,'eur'].map(quote).join(',')+")");
+ assert.equal(streak().count,3);
 });
 dbTest('simultaneous walk-in approvals award only one stamp',async()=>{
  const claim={id:'SC-fixture',userId:user,name:'Fixture',email:'fixture@example.invalid',createdAt:1,status:'pending'};
@@ -590,4 +698,15 @@ dbTest("feedback rollback preserves submissions and visit limits across a roll-f
  runSql("migrations");
  assert.equal(query("select count(*) from public.order_feedback"), "1");
  assert.equal(query(claim), "");
+});
+
+dbTest('reward checkout rechecks the current cap under the settings lock',()=>{
+ query(readFileSync(new URL("../../supabase/migrations/20261229000700_reward_checkout_recheck.sql",import.meta.url),"utf8"));
+ query("update public.shop_settings set extra=jsonb_set(jsonb_set(extra,'{orderStreak,rewardLimit}','5'::jsonb),'{orderStreaks}',"+quote({[user]:{count:7,rewardReady:true}})+"::jsonb)");
+ const attempt=randomUUID();
+ const checkout=reserveStatement('KB-cap-changed',attempt,{redeem:true,discount:10,total:0});
+ assert.throws(()=>query(checkout),/payment.priceChanged/);
+ assert.equal(count('orders'),0); assert.equal(streak().rewardReady,true);
+ query("update public.shop_settings set extra=jsonb_set(extra,'{orderStreak,rewardLimit}','10'::jsonb)");
+ assert.equal(JSON.parse(query(checkout)).id,'KB-cap-changed');
 });

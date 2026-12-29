@@ -45,3 +45,8 @@ test("a provider idempotency mismatch followed by invalid legacy expiry remains 
     throw expiryError;
   }), (e) => e === expiryError);
 });
+test("a definite amount-too-small rejection allows a new checkout while uncertain retries stay reserved", async () => {
+  const tooSmall = { type: "StripeInvalidRequestError", code: "amount_too_small" };
+  await assert.rejects(openCheckoutSession(order, site, false, async () => { throw tooSmall; }), /payment.amountTooSmall/);
+  await assert.rejects(openCheckoutSession(order, site, true, async () => { throw tooSmall; }), (error) => error === tooSmall);
+});

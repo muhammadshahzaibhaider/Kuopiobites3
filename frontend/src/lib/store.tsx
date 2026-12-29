@@ -117,7 +117,7 @@ interface ShopCtx {
   dismissCartIssues: () => void;
 
   orders: Order[];
-  startCheckout: (o: Omit<Order, "id" | "createdAt" | "paymentId" | "paymentStatus"> & { lang?: Lang; code?: string; redeemStreak?: boolean }) => Promise<{ mode: "stripe" | "demo"; url?: string; sessionId?: string; orderId?: string; order?: Order }>;
+  startCheckout: (o: Omit<Order, "id" | "createdAt" | "paymentId" | "paymentStatus"> & { lang?: Lang; code?: string; redeemStreak?: boolean }) => Promise<{ mode: "stripe" | "demo" | "reward"; url?: string; sessionId?: string; orderId?: string; order?: Order }>;
   placeOrder: (o: Omit<Order, "id" | "createdAt" | "paymentId" | "paymentStatus">) => Promise<Order>;
   setOrderStatus: (id: string, s: OrderStatus) => Promise<boolean>;
   setOrderReadyTime: (id: string, minutes: number | null) => Promise<Order | null>;

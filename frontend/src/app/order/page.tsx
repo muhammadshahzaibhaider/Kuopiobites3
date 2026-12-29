@@ -32,8 +32,9 @@ export default function OrderPage() {
   const [paying, setPaying] = useState(false);
   const { t, dayName, lang } = useLang();
   const [code, setCode] = useState("");
-  const [redeemStreak, setRedeemStreak] = useState(false);
   const [streakReady, setStreakReady] = useState(false);
+  const [streakState, setStreakState] = useState<"loading" | "ready" | "error">("loading");
+  const [streakRetry, setStreakRetry] = useState(0);
   const deliveryOn = settings.deliveryEnabled !== false;
 
   useEffect(() => {
@@ -62,13 +63,11 @@ export default function OrderPage() {
   const unavailable = cart.filter((l) => isItemOff(settings, l.itemId));
   const preErr = validatePreorder(settings, cart, scheduled);
   const disc = computeDiscount(settings, cart, cartSubtotal, lang, code);
-  const rewardId = settings.orderStreak?.rewardItemId;
-  const canRedeem = streakReady && Boolean(rewardId) && cart.some((line) => line.itemId === rewardId);
-
-  const reward = canRedeem && redeemStreak;
+  const reward = streakReady && cart.length > 0;
+  const effectiveCode = reward ? "" : code;
   const submitting = useRef(false);
   const [retry, setRetry] = useState(0);
-  const serverPricing = latestPricing?.requestKey === quoteIdentity(cart, type, code, address, lang, reward) ? latestPricing : null;
+  const serverPricing = latestPricing?.requestKey === quoteIdentity(cart, type, effectiveCode, address, lang, reward) ? latestPricing : null;
   const serverDiscount = serverPricing?.discount;
   const activeDiscount = serverDiscount ?? (serverPricing ? { amount: 0, freeDelivery: false, title: "" } : disc);
   const deliveryFee = serverPricing?.deliveryFee ?? (type === "delivery" && !activeDiscount.freeDelivery ? settings.deliveryFee : 0);
@@ -83,22 +82,23 @@ export default function OrderPage() {
     setPhone(user?.phone ?? "");
   }, [user?.phone]);
   useEffect(() => {
-    if (!user || !settings.orderStreak?.enabled) { setStreakReady(false); return; }
+    if (!user || !settings.orderStreak?.enabled) { setStreakReady(false); setStreakState("ready"); return; }
     let live = true;
-    apiAccountStreak().then((row) => { if (live) setStreakReady(Boolean(row.rewardReady)); }).catch(() => { if (live) setStreakReady(false); });
+    setStreakState("loading");
+    apiAccountStreak().then((row) => { if (live) { setStreakReady(Boolean(row.rewardReady)); setStreakState("ready"); } }).catch(() => { if (live) { setStreakReady(false); setStreakState("error"); } });
     return () => { live = false; };
-  }, [user, settings.orderStreak?.enabled]);
+  }, [user, settings.orderStreak?.enabled, streakRetry]);
   useEffect(() => {
     invalidatePricing();
     if (shop.cartBusy || shop.cartOffline || shop.review) return;
-    const timer = window.setTimeout(() => { void priceCart(type, code || undefined, address || undefined, lang, reward); }, 350);
+    const timer = window.setTimeout(() => { void priceCart(type, effectiveCode || undefined, address || undefined, lang, reward); }, 350);
     return () => window.clearTimeout(timer);
-  }, [cart, type, code, address, lang, reward, retry, shop.cartBusy, shop.cartOffline, shop.review, priceCart, invalidatePricing]);
+  }, [cart, type, effectiveCode, address, lang, reward, retry, shop.cartBusy, shop.cartOffline, shop.review, priceCart, invalidatePricing]);
 
   const kuopioPostcode = /\b70\s?\d{3}\b/.test(address);
   const postalOk = type !== "delivery" || kuopioPostcode;
   const deliveryTotal = serverPricing?.total ?? localTotal;
-  const minOk = type !== "delivery" || deliveryTotal >= settings.minOrder;
+  const minOk = type !== "delivery" || reward || deliveryTotal >= settings.minOrder;
   const minimumMessage = t("order.deliveryMinimum")
     .replace("{minimum}", eur(settings.minOrder))
     .replace("{remaining}", eur(Math.max(0, settings.minOrder - deliveryTotal)));
@@ -137,7 +137,7 @@ export default function OrderPage() {
     if (preErr) reasons.push(t(preErr));
     return reasons;
   }, [hoursReady, user, phoneOk, type, address, postalOk, minOk, minimumMessage, unverified, tooFar, deliveryOn, closed, open.open, scheduled, unavailable, invalidCount, preErr, t]);
-  const canPay = !!serverPricing && !shop.cartOffline && !shop.review && !shop.cartBusy && hoursReady && payBlockers.length === 0 && !paying && cart.length > 0;
+  const canPay = !!serverPricing && streakState === "ready" && !shop.cartOffline && !shop.review && !shop.cartBusy && hoursReady && payBlockers.length === 0 && !paying && cart.length > 0;
 
   const pay = async () => {
     if (!canPay) {
@@ -169,8 +169,8 @@ export default function OrderPage() {
         userId: user.id,
         scheduled,
         lang,
-        code: code || undefined,
-        redeemStreak: canRedeem && redeemStreak,
+        code: reward ? undefined : code || undefined,
+        redeemStreak: reward,
         discount: disc.amount > 0 ? { amount: disc.amount, title: disc.title, offerId: disc.offer?.id } : undefined,
       });
       if (checkout.mode === "stripe" && checkout.url) {
@@ -248,11 +248,9 @@ export default function OrderPage() {
               <div className="rounded-3xl border border-cherry/10 bg-cream-deep p-5 text-sm font-bold text-cherry/80 shadow-card">
                 <OrderStreak compact />
                 <p className="mt-4">{user.name} · {user.email}</p>
-                {canRedeem && (
-                  <label className="mt-4 flex items-center gap-3 rounded-2xl bg-gold/20 px-4 py-3 text-cherry">
-                    <input type="checkbox" checked={redeemStreak} onChange={(e) => setRedeemStreak(e.target.checked)} className="h-5 w-5 accent-[#0F3D3E]" />
-                    {t("streak.use")}
-                  </label>
+                {streakState === "error" && <p role="alert" className="mt-3 text-sm">{t("streak.loadError")} <button type="button" className="underline" onClick={() => setStreakRetry(n => n + 1)}>{t("streak.retry")}</button></p>}
+                {reward && (
+                  <p className="mt-4 rounded-2xl bg-gold/20 px-4 py-3 text-cherry">{t("streak.automatic").replace("{amount}", eur(settings.orderStreak?.rewardLimit ?? 20))}</p>
                 )}
                 <label className="mt-3 block text-xs font-black uppercase tracking-wide text-cherry/50">{t("order.phone")}</label>
                 <input
@@ -442,10 +440,10 @@ export default function OrderPage() {
               canPay ? "bg-cherry-bright shadow-lift hover:-translate-y-0.5 hover:bg-cherry active:scale-[0.98]" : "bg-cherry/40 hover:bg-cherry/50"
             )}
           >
-            {paying ? `${t("order.paying")} 🔒` : serverPricing ? `${t("order.pay")} · ${eur(total)}` : t("order.pay")}
+            {paying ? `${t("order.paying")} 🔒` : serverPricing ? `${reward && total === 0 ? t("streak.placeFree") : t("order.pay")} · ${eur(total)}` : t("order.pay")}
           </button>
           <p className="mt-2 text-center text-[11px] text-cherry/50">
-            {canPay ? t("order.secure") : t("order.payBlocked")}
+            {canPay ? (reward && total === 0 ? t("streak.noPayment") : t("order.secure")) : t("order.payBlocked")}
           </p>
         </aside>
       </div>

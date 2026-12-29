@@ -7,7 +7,7 @@ import { useLang } from "@/lib/i18n";
 import { RESTAURANT } from "@/lib/menu";
 import { useShop } from "@/lib/store";
 import { AuditTab, Switch } from "@/app/admin/v3tabs";
-import { apiAnalyticsReport, apiCustomers, apiListWalkInStreaks, apiResolveWalkInStreak, type AnalyticsReport, type WalkInStreakClaim } from "@/lib/api";
+import { apiAdjustStreak, apiAnalyticsReport, apiCustomers, apiListWalkInStreaks, apiResolveWalkInStreak, type AnalyticsReport, type WalkInStreakClaim } from "@/lib/api";
 import { Ic } from "./icons";
 import { WebsiteNoticeSettings } from "./website-notice-settings";
 import { Bars, DataTable, EmptyState, Field, GhostBtn, Pill, PrimaryBtn, StatCard, downloadCSV, inputCls, useDelayedReady, type Col } from "./ui";
@@ -61,6 +61,7 @@ export function WalkInStreaksView() {
 }
 
 export function CustomersView() {
+  const { toast, settings } = useShop();
   type Row = Awaited<ReturnType<typeof apiCustomers>>[number];
   const [rows, setRows] = useState<Row[]>([]);
   const [state, setState] = useState<"loading" | "ready" | "error">("loading");
@@ -81,6 +82,17 @@ export function CustomersView() {
     { key: "spend", label: "Lifetime spend", sort: (r) => r.lifetimeSpend, render: (r) => <span className="font-black tabular-nums">{eur(r.lifetimeSpend)}</span> },
     { key: "marketing", label: "Marketing", hideMd: true, render: (r) => <Pill tone={r.marketing ? "green" : "gray"}>{r.marketing ? "opted in" : "—"}</Pill> },
     { key: "joined", label: "Joined", sort: (r) => r.created_at, render: (r) => <span className="tabular-nums text-cherry/60">{new Date(r.created_at).toLocaleDateString("fi-FI")}</span> },
+    { key: "loyalty", label: "Loyalty", render: (r) => <GhostBtn onClick={async () => {
+      const value = window.prompt(`Set stamp count for ${r.name} (0–${settings.orderStreak.target})`);
+      if (value === null) return;
+      const count = Number(value);
+      if (!value.trim() || !Number.isInteger(count) || count < 0 || count > settings.orderStreak.target) { toast("Invalid stamp count", "err"); return; }
+      const reason = window.prompt("Reason for adjustment (at least 3 characters)");
+      if (reason === null) return;
+      if (reason.trim().length < 3) { toast("Enter a reason", "err"); return; }
+      try { await apiAdjustStreak(r.id, count, reason.trim()); toast("Loyalty balance updated"); }
+      catch { toast("Could not update loyalty balance", "err"); }
+    }}>Adjust stamps</GhostBtn> },
   ];
   return (
     <div className="space-y-4">
@@ -216,7 +228,7 @@ export function AdminStaffView() {
 
 /* ══ SETTINGS ══ */
 export function SettingsView({ mode }: { mode: "general" | "restaurant" }) {
-  const { settings, saveSettings, toast, logAudit, adminItems, staffRole } = useShop();
+  const { settings, saveSettings, toast, logAudit, staffRole } = useShop();
   const { dayName } = useLang();
   const [s, setS] = useState(settings);
   const [dirty, setDirty] = useState(false);
@@ -332,28 +344,16 @@ export function SettingsView({ mode }: { mode: "general" | "restaurant" }) {
 
       <div className="space-y-3 rounded-2xl border border-cherry/10 bg-cream-deep/40 p-4">
         <h3 className="text-sm font-black text-cherry">Order streak loyalty</h3>
-        <p className="text-xs text-cherry/60">Paid orders fill 7 steps. At 7 the customer unlocks one free unit of the item you pick. Claiming it on checkout resets the streak.</p>
+        <p className="text-xs text-cherry/60">Seven qualifying paid orders unlock a discount on the next order.</p>
         <label className="flex items-center justify-between text-sm font-black text-cherry">
           Enable streak
           <Switch on={Boolean(s.orderStreak?.enabled)} ariaLabel="order streak" onChange={() => markDirty({ ...s, orderStreak: { ...(s.orderStreak ?? settings.orderStreak), enabled: !s.orderStreak?.enabled } })} />
         </label>
-        <Field label="Reward item">
-          <select
-            value={s.orderStreak?.rewardItemId ?? ""}
-            onChange={(e) => markDirty({ ...s, orderStreak: { ...(s.orderStreak ?? settings.orderStreak), rewardItemId: e.target.value } })}
-            className={inputCls}
-          >
-            <option value="">— pick a menu item —</option>
-            {adminItems.map((item) => (
-              <option key={item.id} value={item.id}>{item.name} ({item.id})</option>
-            ))}
-          </select>
+        <Field label="Minimum paid order for a stamp (€)">
+          <input type="number" min="0" max="1000" step="0.01" value={s.orderStreak?.minimumPaid ?? 10} onChange={(e) => markDirty({ ...s, orderStreak: { ...(s.orderStreak ?? settings.orderStreak), minimumPaid: Number(e.target.value) } })} className={inputCls} />
         </Field>
-        <Field label="Reward name (EN)">
-          <input value={s.orderStreak?.rewardNameEn ?? ""} onChange={(e) => markDirty({ ...s, orderStreak: { ...(s.orderStreak ?? settings.orderStreak), rewardNameEn: e.target.value } })} className={inputCls} />
-        </Field>
-        <Field label="Reward name (FI)">
-          <input value={s.orderStreak?.rewardNameFi ?? ""} onChange={(e) => markDirty({ ...s, orderStreak: { ...(s.orderStreak ?? settings.orderStreak), rewardNameFi: e.target.value } })} className={inputCls} />
+        <Field label="Maximum reward (€)">
+          <input type="number" min="0" max="1000" step="0.01" value={s.orderStreak?.rewardLimit ?? 20} onChange={(e) => markDirty({ ...s, orderStreak: { ...(s.orderStreak ?? settings.orderStreak), rewardLimit: Number(e.target.value) } })} className={inputCls} />
         </Field>
       </div>
 

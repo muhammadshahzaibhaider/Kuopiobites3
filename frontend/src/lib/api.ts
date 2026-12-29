@@ -98,6 +98,8 @@ export const apiResolveWalkInStreak = (id: string, action: "approve" | "reject")
   api<WalkInStreakClaim>(`/api/admin/streak-claims/${encodeURIComponent(id)}`, { method: "POST", body: { action }, staff: true });
 export const apiCustomers = () =>
   api<{ id: string; name: string; email: string; phone: string; marketing: number; created_at: number; orderCount: number; lifetimeSpend: number }[]>("/api/customers", { staff: true });
+export const apiAdjustStreak = (id: string, count: number, reason: string) =>
+  api<{ count: number; target: number }>(`/api/customers/${encodeURIComponent(id)}/streak`, { method: "PUT", body: { count, reason }, staff: true });
 
 /* ── pricing (server is the price authority) ───────────────────────────── */
 
@@ -138,13 +140,13 @@ export const apiCreateCheckoutSession = async (o: CheckoutInput, stillValid: () 
   const attemptId = await beginCheckout(signature);
   if (!stillValid()) throw new Error("payment.priceChanged");
   try {
-    const result = await api<{ mode: "stripe" | "demo"; url?: string; sessionId?: string; orderId?: string; order?: Order }>(
+    const result = await api<{ mode: "stripe" | "demo" | "reward"; url?: string; sessionId?: string; orderId?: string; order?: Order }>(
       "/api/checkout/session", { method: "POST", body: { ...o, attemptId } });
     if (result.order) finishCheckout(attemptId);
     else if (result.orderId) bindCheckout(attemptId, result.orderId);
     return result;
   } catch (error) {
-    if (error instanceof Error && error.message === "payment.attemptExpired") finishCheckout(attemptId);
+    if (error instanceof Error && ["payment.attemptExpired", "payment.amountTooSmall"].includes(error.message)) finishCheckout(attemptId);
     throw error;
   }
 };
