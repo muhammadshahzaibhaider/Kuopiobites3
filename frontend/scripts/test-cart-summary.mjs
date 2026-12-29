@@ -193,6 +193,11 @@ try {
   await drawer.waitFor({state:"hidden"});
   await summary.evaluate(el=>el.scrollIntoView({block:"center"}));
   await inspect(summary,"checkout");
+  await page.getByRole("link",{name:"Add more items"}).click();
+  await page.waitForURL("**/menu");
+  await page.goto(origin+"/order");
+  await summary.getByText(/Cola/).waitFor();
+  console.log("PASS checkout links to the menu and preserves the cart");
   await button(/^fi$/i).first().click();
   await summary.getByText(/Valitut täytteet/).waitFor();
   assert.equal(writes,4);

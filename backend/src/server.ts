@@ -1474,6 +1474,24 @@ app.get("/api/customers", requireStaff("manager"), wrap(async (_req, res) => {
   })));
 }));
 
+app.post("/api/customers/:id/streak-claim", requireStaff("manager"), wrap(async (req, res) => {
+  const id = z.string().uuid().parse(req.params.id);
+  const { data: customer, error: customerError } = await supabaseDb.from("customers").select("id, name, email").eq("id", id).maybeSingle();
+  if (customerError) throw customerError;
+  if (!customer) return fail(res, 404, "auth.notFound");
+  const claim = {
+    id: uid("SC"), userId: customer.id,
+    name: String(customer.name ?? "").slice(0, 80), email: String(customer.email ?? "").slice(0, 160),
+    note: "", createdAt: Date.now(), status: "pending" as const,
+    createdByStaff: currentAuth(req)!.sub,
+  };
+  const { error } = await supabaseDb.rpc("mutate_walkin_claim", { p_claim: claim, p_id: null, p_action: "create" });
+  if (error) throw error;
+  const staff = authStaff(req);
+  logActivity(staff.username, staff.role, `walk-in stamp requested for ${id}`);
+  ok(res, { id: claim.id, status: claim.status }, 201);
+}));
+
 app.put("/api/customers/:id/streak", requireStaff("manager"), wrap(async (req, res) => {
   const id = z.string().uuid().parse(req.params.id);
   const body = z.object({ count: z.number().int().min(0).max(20), reason: z.string().trim().min(3).max(200) }).strict().parse(req.body);

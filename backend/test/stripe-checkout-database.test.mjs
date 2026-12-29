@@ -154,6 +154,7 @@ before(() => {
  query(readFileSync(new URL("../../supabase/migrations/20261229000500_local_demo_payment.sql",import.meta.url),"utf8"));
  query("create table public.staff_users(id uuid primary key,active boolean not null default true,role text not null); grant all on public.staff_users to service_role;");
  query(readFileSync(new URL("../../supabase/migrations/20261229000600_loyalty_adjustment_audit.sql",import.meta.url),"utf8"));
+ query(readFileSync(new URL("../../supabase/migrations/20261229000800_walkin_ready_guard.sql",import.meta.url),"utf8"));
  query(readFileSync(new URL("../../supabase/migrations/20261203000300_accept_and_prepare.sql",import.meta.url),"utf8"));
  query(readFileSync(new URL("../../supabase/migrations/20261204132008_order_feedback.sql",import.meta.url),"utf8"));
  legacy = JSON.parse(query("select jsonb_agg(to_jsonb(o)) from public.orders o"));
@@ -536,6 +537,16 @@ dbTest('simultaneous walk-in approvals award only one stamp',async()=>{
  query("set role service_role; select public.mutate_walkin_claim("+quote(claim)+",null,'create')");
  await Promise.all(Array.from({length:6},()=>queryAsync("set role service_role; select public.mutate_walkin_claim(null,'SC-fixture','approve')")));
  assert.equal(streak().count,1);assert.equal(query("select extra#>>'{orderStreakClaims,0,status}' from public.shop_settings"),'approved');
+});
+dbTest('a pending walk-in claim cannot be approved while a reward is ready',()=>{
+ const claim={id:'SC-held',userId:user,name:'Fixture',email:'fixture@example.invalid',note:'',createdAt:1};
+ query("set role service_role; select public.mutate_walkin_claim("+quote(claim)+",null,'create')");
+ query("update public.shop_settings set extra=jsonb_set(extra,'{orderStreaks}',"+quote({[user]:{count:7,rewardReady:true}})+"::jsonb)");
+ assert.throws(()=>query("set role service_role; select public.mutate_walkin_claim(null,'SC-held','approve')"),/streak.rewardReady/);
+ assert.equal(query("select extra#>>'{orderStreakClaims,0,status}' from public.shop_settings"),'pending');
+ query("update public.shop_settings set extra=jsonb_set(extra,'{orderStreaks}',"+quote({[user]:{count:0,rewardReady:false}})+"::jsonb)");
+ query("set role service_role; select public.mutate_walkin_claim(null,'SC-held','approve')");
+ assert.equal(streak().count,1);
 });
 dbTest('customer erasure clears contacts, line notes, reward state and private claims',()=>{
  const o=order({contact_email:'fixture@example.invalid',note:'private',address:'private'});

@@ -94,6 +94,8 @@ export type WalkInStreakClaim = {
   createdAt: number; status: "pending" | "approved" | "rejected";
 };
 export const apiListWalkInStreaks = () => api<WalkInStreakClaim[]>("/api/admin/streak-claims", { staff: true });
+export const apiCreateWalkInStreakForCustomer = (id: string) =>
+  api<{ id: string; status: "pending" }>(`/api/customers/${encodeURIComponent(id)}/streak-claim`, { method: "POST", staff: true });
 export const apiResolveWalkInStreak = (id: string, action: "approve" | "reject") =>
   api<WalkInStreakClaim>(`/api/admin/streak-claims/${encodeURIComponent(id)}`, { method: "POST", body: { action }, staff: true });
 export const apiCustomers = () =>

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { applyPaidOrder, markPendingRedeem, pendingWalkInClaim, qualifiesForStreakStamp, streakFreeAmount } from "../src/streak.ts";
+import { applyPaidOrder, markPendingRedeem, normalizeWalkInClaims, pendingWalkInClaim, qualifiesForStreakStamp, streakFreeAmount } from "../src/streak.ts";
 
 test("seven paid orders unlock the reward and then freeze until redeem", () => {
   let state = { count: 0, rewardReady: false };
@@ -33,6 +33,15 @@ test("only one pending walk-in claim per customer", () => {
   ];
   assert.equal(pendingWalkInClaim(claims, "u1")?.id, "b");
   assert.equal(pendingWalkInClaim(claims, "u2"), undefined);
+});
+
+test("older pending walk-in claims remain visible after more than 200 requests", () => {
+  const claims = Array.from({ length: 201 }, (_, index) => ({
+    id: `claim-${index}`, userId: `user-${index}`, status: index === 0 ? "pending" : "approved",
+  }));
+  const normalized = normalizeWalkInClaims(claims);
+  assert.equal(normalized.length, 201);
+  assert.equal(pendingWalkInClaim(normalized, "user-0")?.id, "claim-0");
 });
 
 test("online streak stamp requires at least €10 paid", () => {

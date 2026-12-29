@@ -7,11 +7,10 @@ import { apiAccountStreak, apiSubmitWalkInStreak, type OrderStreakStatus } from 
 
 export default function OrderStreak({ compact = false, walkIn = false }: { compact?: boolean; walkIn?: boolean }) {
   const { user, settings, toast } = useShop();
-  const { t, lang } = useLang();
+  const { t } = useLang();
   const cfg = settings.orderStreak;
   const [status, setStatus] = useState<OrderStreakStatus | null>(null);
   const [loadError, setLoadError] = useState(false);
-  const [note, setNote] = useState("");
   const [sending, setSending] = useState(false);
 
   const reload = () => {
@@ -34,19 +33,17 @@ export default function OrderStreak({ compact = false, walkIn = false }: { compa
   const count = status?.count ?? 0;
   const ready = Boolean(status?.rewardReady);
   const pending = Boolean(status?.pendingClaim);
-  const reward = lang === "fi" ? (cfg.rewardNameFi || cfg.rewardNameEn) : (cfg.rewardNameEn || cfg.rewardNameFi);
 
   const submitWalkIn = async () => {
     if (!user) return;
     setSending(true);
     try {
-      await apiSubmitWalkInStreak(note.trim() || undefined);
-      setNote("");
+      await apiSubmitWalkInStreak();
       toast(t("streak.walkinSent"));
       reload();
     } catch (error) {
       const code = error instanceof Error ? error.message : "";
-      toast(code === "streak.claimPending" ? t("streak.walkinSent") : t("streak.walkinNeedLogin"), "err");
+      toast(code === "streak.claimPending" ? t("streak.walkinSent") : code.startsWith("auth.") ? t("streak.walkinNeedLogin") : t("streak.walkinFailed"), "err");
     } finally {
       setSending(false);
     }
@@ -55,16 +52,16 @@ export default function OrderStreak({ compact = false, walkIn = false }: { compa
   return (
     <section className="rounded-3xl border border-gold/40 bg-cream-deep p-6 shadow-card">
       <p className="font-script text-xl text-gold-deep -rotate-1">{t("streak.kicker")}</p>
-      <h3 className="font-display text-2xl font-black text-cherry">{t("streak.title")}</h3>
+      <h3 className="font-display text-2xl font-black text-cherry">{t("streak.title").replace("{n}", String(target))}</h3>
       {user && (loadError || !status) ? (
         <div className="mt-4 text-sm font-bold text-cherry/70" role="status">
           {loadError ? <>{t("streak.loadError")} <button type="button" className="underline" onClick={reload}>{t("streak.retry")}</button></> : t("streak.loading")}
         </div>
       ) : <>
-      <p className="mt-2 text-sm font-bold text-cherry/70">
-        {ready ? t("streak.ready").replace("{item}", reward) : t("streak.blurb").replace("{n}", String(target)).replace("{item}", reward)}
-      </p>
-      <ol className="mt-5 flex flex-wrap gap-2" aria-label={t("streak.title")}>
+      {!ready && <p className="mt-2 text-sm font-bold text-cherry/70">
+        {t("streak.blurb").replace("{n}", String(target))}
+      </p>}
+      <ol className="mt-5 flex flex-wrap gap-2" aria-label={t("streak.title").replace("{n}", String(target))}>
         {Array.from({ length: target }, (_, i) => {
           const filled = i < count || ready;
           return (
@@ -84,12 +81,14 @@ export default function OrderStreak({ compact = false, walkIn = false }: { compa
         </p>
       )}
       {user && ready && (
-        <p className="mt-4 text-sm font-black text-cherry">
-          {t("streak.redeemHint")} <Link href="/order" className="underline decoration-gold underline-offset-4">{t("streak.checkout")}</Link>
-        </p>
+        <div className="mt-5 rounded-2xl bg-cherry p-4 text-cream">
+          <p className="font-black">{t("streak.rewardUnlocked")}</p>
+          <p className="mt-1 text-sm">{t("streak.ready")}</p>
+          {!compact && <Link href="/menu" className="mt-3 inline-flex min-h-[44px] items-center rounded-full bg-cherry-bright px-5 font-black text-cream hover:bg-gold-deep">{t("streak.chooseItems")}</Link>}
+        </div>
       )}
       {user && !ready && (
-        <p className="mt-4 text-xs font-bold uppercase tracking-wide text-cherry/50">{count}/{target}</p>
+        <p className="mt-4 text-sm font-bold text-cherry/70">{t("streak.progress").replace("{count}", String(count)).replace("{n}", String(target)).replace("{remaining}", String(Math.max(0, target - count)))}</p>
       )}
       </>}
 
@@ -108,13 +107,6 @@ export default function OrderStreak({ compact = false, walkIn = false }: { compa
               className="mt-3 space-y-3"
               onSubmit={(e) => { e.preventDefault(); void submitWalkIn(); }}
             >
-              <textarea
-                rows={2}
-                value={note}
-                onChange={(e) => setNote(e.target.value)}
-                placeholder={t("streak.walkinNote")}
-                className="w-full rounded-2xl border border-cherry/20 bg-cream px-4 py-3 text-sm font-bold"
-              />
               <button
                 type="submit"
                 disabled={sending}

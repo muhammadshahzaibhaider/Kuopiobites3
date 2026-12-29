@@ -50,7 +50,7 @@ export default function AccountPage() {
       </motion.div>
 
       <div className="mt-8">
-        <OrderStreak />
+        <OrderStreak walkIn />
       </div>
 
       <div className="mt-8 grid gap-6 md:grid-cols-2">

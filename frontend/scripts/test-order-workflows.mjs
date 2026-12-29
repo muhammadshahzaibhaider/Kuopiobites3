@@ -203,6 +203,18 @@ try {
   assert.equal(settings.deliveryEnabled, false);
   console.log("PASS: owner closure survives reload and early reopening preserves delivery pause");
   await page.getByRole("button", { name: /KB-browser.*preparing/i }).click();
+  const queueTable = page.locator("table").first();
+  await queueTable.waitFor();
+  await queueTable.getByRole("button", { name: "Row actions" }).click();
+  const viewDetails = page.getByRole("button", { name: "View detail" });
+  await viewDetails.waitFor();
+  assert.equal(await viewDetails.evaluate((element) => {
+    const rect = element.getBoundingClientRect();
+    const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+    return rect.top >= 0 && rect.bottom <= innerHeight && !!hit && (hit === element || element.contains(hit));
+  }), true, "single-row actions must be visible and clickable without scrolling");
+  await page.keyboard.press("Escape");
+  console.log("PASS: a single order's actions are visible outside the scrolling table");
   for (const next of ["ready", "completed"]) {
     await page.getByRole("button", { name: next, exact: true }).filter({ visible: true }).first().click();
     await until(() => status === next);

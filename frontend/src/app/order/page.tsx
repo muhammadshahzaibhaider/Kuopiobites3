@@ -383,6 +383,9 @@ export default function OrderPage() {
               </li>
             ))}
           </ul>
+          <Link href="/menu" className="mt-4 inline-flex min-h-[44px] items-center gap-2 text-sm font-black text-cherry-bright underline decoration-gold underline-offset-4 hover:text-cherry">
+            {t("order.addItems")}
+          </Link>
           <dl className="mt-5 space-y-1.5 border-t-2 border-gold/40 pt-4 text-sm font-bold text-cherry/80">
             <div className="flex justify-between"><dt>{t("cart.subtotal")}</dt><dd className="tabular-nums">{eur(subtotalShown)}</dd></div>
             <div className="flex justify-between"><dt>{t("order.fee")}</dt><dd className="tabular-nums">{type === "delivery" ? (activeDiscount.freeDelivery ? t("order.free") : eur(deliveryFee)) : "—"}</dd></div>
