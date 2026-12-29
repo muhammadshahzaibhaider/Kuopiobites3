@@ -157,6 +157,7 @@ export function OrdersView({ mode }: { mode: "queue" | "history" | "refunds" }) 
   const [fDate, setFDate] = useState("all");
   const [group, setGroup] = useState("none");
   const [detail, setDetail] = useState<Order | null>(null);
+  const [confirmCancel, setConfirmCancel] = useState(false);
   const [refundReason, setRefundReason] = useState("");
   const [readyMinutes, setReadyMinutes] = useState("25");
   const [savingReadyTime, setSavingReadyTime] = useState(false);
@@ -323,7 +324,7 @@ export function OrdersView({ mode }: { mode: "queue" | "history" | "refunds" }) 
       rowMenu={(o) => [
         { label: "View detail", icon: "eye", onClick: () => setDetail(o) },
         { label: "Print ticket", icon: "print", onClick: () => printTicket(o) },
-        ...(!o.refunded ? [{ label: "Refund…", icon: "trash", danger: true, onClick: () => setDetail(o) }] : []),
+        ...(!o.refunded && o.total > 0 ? [{ label: "Refund…", icon: "trash", danger: true, onClick: () => setDetail(o) }] : []),
       ]}
       empty={<EmptyState icon="orders" title="No orders here" sub={mode === "queue" ? "New orders appear instantly with a sound + badge." : "Orders will show up as customers check out."} />}
     />
@@ -470,7 +471,10 @@ export function OrdersView({ mode }: { mode: "queue" | "history" | "refunds" }) 
                 </select>
               )}
               <GhostBtn onClick={() => printTicket(detail)}><Ic n="print" size={13} /> Print ticket</GhostBtn>
-              {!detail.refunded && (
+              {(["placed", "accepted", "preparing"] as OrderStatus[]).includes(orderStatus(detail)) && !detail.refunded && (
+                <GhostBtn onClick={() => setConfirmCancel(true)}>Cancel order</GhostBtn>
+              )}
+              {!detail.refunded && detail.total > 0 && (
                 <button
                   onClick={async () => { if (await refundOrder(detail.id)) { if (isHistory) reloadHistory(); logAudit(`refund ${detail.id}: ${refundReason || "no reason"}`); toast(`${detail.id} refunded`, "err"); setDetail(null); } }}
                   className="ml-auto min-h-[36px] rounded-lg border border-brick px-3 text-xs font-black text-brick hover:bg-brick hover:text-cream"
@@ -479,7 +483,7 @@ export function OrdersView({ mode }: { mode: "queue" | "history" | "refunds" }) 
                 </button>
               )}
             </div>
-            {!detail.refunded && (
+            {!detail.refunded && detail.total > 0 && (
               <Field label="Refund reason (logged)">
                 <input value={refundReason} onChange={(e) => setRefundReason(e.target.value)} className={inputCls} placeholder="e.g. customer cancelled, kitchen out of stock" />
               </Field>
@@ -487,6 +491,18 @@ export function OrdersView({ mode }: { mode: "queue" | "history" | "refunds" }) 
           </div>
         )}
       </Drawer>
+      <Confirm open={confirmCancel && !!detail} title="Cancel this order?" danger
+        body={detail?.loyaltyReward ? (detail.total > 0 ? "The loyalty reward will be returned. Any payment must be refunded separately." : "The loyalty reward will be returned to the customer.") : "Any payment must be refunded separately."}
+        onNo={() => setConfirmCancel(false)}
+        onYes={async () => {
+          if (!detail) return;
+          setConfirmCancel(false);
+          if (await setOrderStatus(detail.id, "cancelled")) {
+            if (isHistory) reloadHistory();
+            toast(`${detail.id} cancelled`);
+            setDetail(null);
+          }
+        }} />
     </div>
   );
 }
