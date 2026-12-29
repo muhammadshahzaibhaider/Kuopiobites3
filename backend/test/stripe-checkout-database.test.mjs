@@ -155,6 +155,7 @@ before(() => {
  query("create table public.staff_users(id uuid primary key,active boolean not null default true,role text not null); grant all on public.staff_users to service_role;");
  query(readFileSync(new URL("../../supabase/migrations/20261229000600_loyalty_adjustment_audit.sql",import.meta.url),"utf8"));
  query(readFileSync(new URL("../../supabase/migrations/20261229000800_walkin_ready_guard.sql",import.meta.url),"utf8"));
+ query(readFileSync(new URL("../../supabase/migrations/20261229000900_checked_stamp_adjustment.sql",import.meta.url),"utf8"));
  query(readFileSync(new URL("../../supabase/migrations/20261203000300_accept_and_prepare.sql",import.meta.url),"utf8"));
  query(readFileSync(new URL("../../supabase/migrations/20261204132008_order_feedback.sql",import.meta.url),"utf8"));
  legacy = JSON.parse(query("select jsonb_agg(to_jsonb(o)) from public.orders o"));
@@ -527,7 +528,10 @@ dbTest('manual adjustment is atomic, audited and protects the adjusted cycle',()
  const staff='22222222-2222-4222-8222-222222222222';
  query("insert into public.staff_users(id,role) values("+quote(staff)+",'manager') on conflict do nothing");
  const paid=order();processEvent(cmd(paid));assert.equal(streak().count,1);
- query("set role service_role; select public.adjust_loyalty_stamps("+[user,staff,3,'Corrected a walk-in'].map(quote).join(',')+")");
+ const adjust = expected => query("set role service_role; select public.adjust_reviewed_loyalty_stamps("+[user,staff,3,'Corrected a walk-in',expected,7].map(quote).join(',')+")");
+ assert.throws(()=>adjust(0),/balanceChanged/);
+ assert.equal(count('loyalty_adjustments'),0);
+ adjust(1);
  assert.equal(streak().count,3);assert.equal(count('loyalty_adjustments'),1);
  query("set role service_role; select public.record_order_refund("+[paid.id,'re_adjusted','succeeded','pi_'+paid.id,1000,'eur'].map(quote).join(',')+")");
  assert.equal(streak().count,3);

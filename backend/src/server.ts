@@ -1492,10 +1492,19 @@ app.post("/api/customers/:id/streak-claim", requireStaff("manager"), wrap(async 
   ok(res, { id: claim.id, status: claim.status }, 201);
 }));
 
+app.get("/api/customers/:id/streak", requireStaff("manager"), wrap(async (req, res) => {
+  const id = z.string().uuid().parse(req.params.id);
+  const [state, settings] = await Promise.all([readUserStreak(id), loadSettings()]);
+  ok(res, { count: state.count, target: settings.orderStreak.target });
+}));
+
 app.put("/api/customers/:id/streak", requireStaff("manager"), wrap(async (req, res) => {
   const id = z.string().uuid().parse(req.params.id);
-  const body = z.object({ count: z.number().int().min(0).max(20), reason: z.string().trim().min(3).max(200) }).strict().parse(req.body);
-  const { data, error } = await supabaseDb.rpc("adjust_loyalty_stamps", {
+  const body = z.object({ count: z.number().int().min(0).max(20), reason: z.string().trim().min(3).max(200),
+    reviewed: z.object({ count: z.number().int().min(0).max(20), target: z.number().int().min(2).max(20) }).optional(),
+  }).strict().parse(req.body);
+  const { data, error } = await supabaseDb.rpc(body.reviewed ? "adjust_reviewed_loyalty_stamps" : "adjust_loyalty_stamps", {
+    ...(body.reviewed && { p_expected_count: body.reviewed.count, p_expected_target: body.reviewed.target }),
     p_customer: id, p_staff: currentAuth(req)!.sub, p_count: body.count, p_reason: body.reason,
   });
   if (error) throw error;

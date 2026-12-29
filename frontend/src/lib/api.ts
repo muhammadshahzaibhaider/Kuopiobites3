@@ -100,8 +100,11 @@ export const apiResolveWalkInStreak = (id: string, action: "approve" | "reject")
   api<WalkInStreakClaim>(`/api/admin/streak-claims/${encodeURIComponent(id)}`, { method: "POST", body: { action }, staff: true });
 export const apiCustomers = () =>
   api<{ id: string; name: string; email: string; phone: string; marketing: number; created_at: number; orderCount: number; lifetimeSpend: number }[]>("/api/customers", { staff: true });
-export const apiAdjustStreak = (id: string, count: number, reason: string) =>
-  api<{ count: number; target: number }>(`/api/customers/${encodeURIComponent(id)}/streak`, { method: "PUT", body: { count, reason }, staff: true });
+export type StampBalance = { count: number; target: number };
+export const apiCustomerStampBalance = (id: string) =>
+  api<StampBalance>(`/api/customers/${encodeURIComponent(id)}/streak`, { staff: true });
+export const apiAdjustStreak = (id: string, count: number, reason: string, reviewed: StampBalance) =>
+  api<{ count: number; target: number }>(`/api/customers/${encodeURIComponent(id)}/streak`, { method: "PUT", body: { count, reason, reviewed }, staff: true });
 
 /* ── pricing (server is the price authority) ───────────────────────────── */
 

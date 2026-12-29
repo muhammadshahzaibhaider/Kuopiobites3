@@ -7,10 +7,12 @@ import { useLang } from "@/lib/i18n";
 import { RESTAURANT } from "@/lib/menu";
 import { useShop } from "@/lib/store";
 import { AuditTab, Switch } from "@/app/admin/v3tabs";
-import { apiAdjustStreak, apiAnalyticsReport, apiCustomers, apiCreateWalkInStreakForCustomer, apiListWalkInStreaks, apiResolveWalkInStreak, type AnalyticsReport, type WalkInStreakClaim } from "@/lib/api";
+import { apiAnalyticsReport, apiCustomers, apiListWalkInStreaks, apiResolveWalkInStreak, type AnalyticsReport, type WalkInStreakClaim } from "@/lib/api";
 import { Ic } from "./icons";
 import { WebsiteNoticeSettings } from "./website-notice-settings";
 import { Bars, DataTable, EmptyState, Field, GhostBtn, Pill, PrimaryBtn, StatCard, downloadCSV, inputCls, useDelayedReady, type Col } from "./ui";
+
+import { StampDialog } from "./stamp-dialog";
 
 /* ══ CUSTOMERS ══ */
 export function WalkInStreaksView() {
@@ -66,8 +68,8 @@ export function WalkInStreaksView() {
 }
 
 export function CustomersView() {
-  const { toast, settings } = useShop();
   type Row = Awaited<ReturnType<typeof apiCustomers>>[number];
+  const [dialog, setDialog] = useState<{ customer: Row; mode: "request" | "adjust" } | null>(null);
   const [rows, setRows] = useState<Row[]>([]);
   const [state, setState] = useState<"loading" | "ready" | "error">("loading");
   const [revision, setRevision] = useState(0);
@@ -81,34 +83,18 @@ export function CustomersView() {
     return () => { active = false; };
   }, [revision]);
   const cols: Col<Row>[] = [
-    { key: "name", label: "Name", sort: (r) => r.name, render: (r) => <span className="font-black text-cherry">{r.name}</span> },
+    { key: "name", label: "Name", sort: (r) => r.name, render: (r) => <span className="font-black text-cherry">{r.name || r.email}</span> },
     { key: "email", label: "Contact", render: (r) => <span className="text-xs text-cherry/70">{r.email}{r.phone ? ` · ${r.phone}` : ""}</span> },
     { key: "orders", label: "Orders", sort: (r) => r.orderCount, render: (r) => <span className="tabular-nums">{r.orderCount}</span> },
     { key: "spend", label: "Lifetime spend", sort: (r) => r.lifetimeSpend, render: (r) => <span className="font-black tabular-nums">{eur(r.lifetimeSpend)}</span> },
     { key: "marketing", label: "Marketing", hideMd: true, render: (r) => <Pill tone={r.marketing ? "green" : "gray"}>{r.marketing ? "opted in" : "—"}</Pill> },
     { key: "joined", label: "Joined", sort: (r) => r.created_at, render: (r) => <span className="tabular-nums text-cherry/60">{new Date(r.created_at).toLocaleDateString("fi-FI")}</span> },
-    { key: "requestStamp", label: "Walk-in stamp", render: (r) => <GhostBtn onClick={async () => {
-      if (!window.confirm(`Create a walk-in stamp request for ${r.name} (${r.email})? Check their identity and receipt before approving it in Walk-in stamps.`)) return;
-      try { await apiCreateWalkInStreakForCustomer(r.id); toast("Request created. Review it under Walk-in stamps."); }
-      catch (error) {
-        const code = error instanceof Error ? error.message : "";
-        toast(code === "streak.claimPending" ? "This customer already has a pending request." : code === "streak.rewardReady" ? "This customer already has a reward ready." : "Could not create the stamp request.", "err");
-      }
-    }}>Request stamp</GhostBtn> },
-    { key: "loyalty", label: "Loyalty", render: (r) => <GhostBtn onClick={async () => {
-      const value = window.prompt(`Set stamp count for ${r.name} (0–${settings.orderStreak.target})`);
-      if (value === null) return;
-      const count = Number(value);
-      if (!value.trim() || !Number.isInteger(count) || count < 0 || count > settings.orderStreak.target) { toast("Invalid stamp count", "err"); return; }
-      const reason = window.prompt("Reason for adjustment (at least 3 characters)");
-      if (reason === null) return;
-      if (reason.trim().length < 3) { toast("Enter a reason", "err"); return; }
-      try { await apiAdjustStreak(r.id, count, reason.trim()); toast("Loyalty balance updated"); }
-      catch { toast("Could not update loyalty balance", "err"); }
-    }}>Adjust stamps</GhostBtn> },
+    { key: "requestStamp", label: "Walk-in stamp", render: (customer) => <GhostBtn onClick={() => setDialog({ customer, mode: "request" })}>Request stamp</GhostBtn> },
+    { key: "loyalty", label: "Loyalty", render: (customer) => <GhostBtn onClick={() => setDialog({ customer, mode: "adjust" })}>Adjust stamps</GhostBtn> },
   ];
   return (
     <div className="space-y-4">
+      {dialog && <StampDialog {...dialog} onClose={() => setDialog(null)} />}
       <div className="grid gap-3 sm:grid-cols-3">
         <StatCard label="Registered customers" value={rows.length} icon="users" />
         <StatCard label="Ordered at least once" value={rows.filter((r) => r.orderCount > 0).length} icon="orders" tone="green" />
