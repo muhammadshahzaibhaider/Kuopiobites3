@@ -1080,9 +1080,8 @@ export function ShopProvider({ children }: { children: React.ReactNode }) {
       orderFeed.invalidate();
       setOrders((p) => p.filter((x) => x.id !== upd.id));
       return true;
-    } catch (error) {
-      const code = error instanceof Error ? error.message : "";
-      toast(code === "payment.partialRefundExists" ? "This order already has a partial refund. Refund any remaining amount in Stripe." : "Refund could not be completed", "err");
+    } catch {
+      toast("Refund could not be completed", "err");
       return false;
     }
   };

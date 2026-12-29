@@ -922,11 +922,22 @@ app.post("/api/orders/:id/refund", requireStaff("manager"), wrap(async (req, res
       },
       retrieve: (refundId) => stripeClient!.refunds.retrieve(refundId),
       list: () => stripeClient!.refunds.list({ payment_intent: order.paymentId!, limit: 100 }),
-      create: () => stripeClient!.refunds.create({ payment_intent: order.paymentId!, metadata: { order_id: id } }, { idempotencyKey: `refund-${id}` }),
+      create: (amount) => stripeClient!.refunds.create({ payment_intent: order.paymentId!, amount, metadata: { order_id: id, admin_full_refund: id } }, { idempotencyKey: `refund-${id}` }),
+      bind: async (refundId) => {
+        const { data, error } = await supabaseDb.from("order_refunds").update({ refund_id: refundId })
+          .eq("order_id", id).is("refund_id", null).select("refund_id");
+        if (error) throw error;
+        if (!data?.length) {
+          const existing = await supabaseDb.from("order_refunds").select("refund_id").eq("order_id", id).single();
+          if (existing.error || existing.data?.refund_id !== refundId) throw new Error("payment.recoveryRequired");
+        }
+      },
       record: (refund) => recordRefund(id, refund),
     });
     if (refund.status === "failed" || refund.status === "canceled") return fail(res, 502, "payment.refundFailed");
     if (refund.status !== "succeeded") return fail(res, 409, "payment.refundPending");
+    const saved = await getOrder(id);
+    if (!saved?.refunded) return fail(res, 409, "payment.refundPending");
     order.refunded = true; order.paymentStatus = "refunded"; order.statusOverride = "completed";
   }
   const staff = authStaff(req);

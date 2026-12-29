@@ -2,8 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { requestOrderRefund, reconcileRefundEvent } from '../src/order-refund.ts';
 const order={id:'KB-refund',paymentId:'pi_original',total:10};
-const refund={id:'re_original',payment_intent:'pi_original',amount:1000,currency:'eur',status:'pending'};
-function deps(over={}) {return {reserve:async()=>({refund_id:null,created_at:new Date().toISOString()}), retrieve:async()=>refund,list:async()=>({data:[],has_more:false}),create:async()=>refund,record:async()=>{},...over};}
+const refund={id:'re_original',payment_intent:'pi_original',amount:1000,currency:'eur',status:'pending',metadata:{order_id:'KB-refund'}};
+function deps(over={}) {return {reserve:async()=>({refund_id:null,created_at:new Date().toISOString()}), retrieve:async()=>refund,list:async()=>({data:[],has_more:false}),create:async()=>refund,bind:async()=>{},record:async()=>{},...over};}
 test('pending refunds persist provider identity before returning to the route',async()=>{
  let saved;
  const r=await requestOrderRefund(order,deps({record:async r=>saved=r}));
@@ -20,8 +20,22 @@ test('lost create response is repaired from existing provider refunds without an
 test('old unbound operations fail closed after idempotency retention',async()=>{
  await assert.rejects(()=>requestOrderRefund(order,deps({reserve:async()=>({refund_id:null,created_at:'2020-01-01'}),create:async()=>assert.fail()})),/recoveryRequired/);
 });
-test('an existing partial refund cannot be mistaken for an admin full refund',async()=>{
- await assert.rejects(()=>requestOrderRefund(order,deps({list:async()=>({data:[{...refund,amount:400}],has_more:false}),create:async()=>assert.fail()})),/partialRefundExists/);
+test('an existing partial refund is recorded before requesting the remaining balance',async()=>{
+ const partial={...refund,id:'re_partial',amount:400,status:'succeeded',metadata:{}};
+ const remainder={...refund,id:'re_remainder',amount:600,status:'succeeded',metadata:{order_id:order.id,admin_full_refund:order.id}};
+ const recorded=[];let bound;
+ const result=await requestOrderRefund(order,deps({list:async()=>({data:[partial],has_more:false}),create:async amount=>{assert.equal(amount,600);return remainder;},bind:async id=>bound=id,record:async item=>recorded.push(item.id)}));
+ assert.equal(result.id,remainder.id);assert.equal(bound,remainder.id);assert.deepEqual(recorded,['re_partial','re_remainder']);
+});
+test('a pending outside partial refund blocks a new provider request',async()=>{
+ await assert.rejects(()=>requestOrderRefund(order,deps({list:async()=>({data:[{...refund,amount:400,metadata:{}}],has_more:false}),create:async()=>assert.fail()})),/refundPending/);
+});
+test('a lost response after a remainder refund recovers its marked provider refund',async()=>{
+ const partial={...refund,id:'re_partial',amount:400,status:'succeeded',metadata:{}};
+ const remainder={...refund,id:'re_remainder',amount:600,status:'succeeded',metadata:{order_id:order.id,admin_full_refund:order.id}};
+ let bound;
+ const result=await requestOrderRefund(order,deps({list:async()=>({data:[partial,remainder],has_more:false}),create:async()=>assert.fail(),bind:async id=>bound=id}));
+ assert.equal(result.id,remainder.id);assert.equal(bound,remainder.id);
 });
 test('wrong intent, amount and currency cannot be recorded as this refund',async()=>{
  for(const bad of [{...refund,payment_intent:'pi_wrong'},{...refund,amount:999},{...refund,currency:'usd'}])
