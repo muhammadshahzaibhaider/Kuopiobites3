@@ -321,8 +321,9 @@ export default function OrderPage() {
                     </p>
                   )}
                   {validDistance && (
-                    <div><p className="text-xs font-bold text-cherry/60">{t("order.drivingDistance")}: {distance === Math.round(distance * 10) / 10 ? distance.toFixed(1) : Number(distance.toFixed(3))} km</p>
-                    <a className="text-xs text-cherry/60 underline" href="https://ryhti.syke.fi/en/front-page/services/" target="_blank" rel="noreferrer">Ryhti / Syke (CC BY 4.0)</a></div>
+                    <div><p className="text-xs font-bold text-cherry/60">{t((serverPricing?.deliveryDistanceSource === "osrm" || serverPricing?.deliveryDistanceSource === "osrm-snapshot") ? "order.roadDistance" : "order.drivingDistance")}: {distance === Math.round(distance * 10) / 10 ? distance.toFixed(1) : Number(distance.toFixed(3))} km</p>
+                    <a className="text-xs text-cherry/60 underline" href="https://ryhti.syke.fi/en/front-page/services/" target="_blank" rel="noreferrer">Ryhti / Syke (CC BY 4.0)</a>
+                    {(serverPricing?.deliveryDistanceSource === "osrm" || serverPricing?.deliveryDistanceSource === "osrm-snapshot") && <><span className="text-xs text-cherry/60"> · </span><a className="text-xs text-cherry/60 underline" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">© OpenStreetMap contributors</a><span className="text-xs text-cherry/60"> · </span><a className="text-xs text-cherry/60 underline" href="https://project-osrm.org/" target="_blank" rel="noreferrer">OSRM</a>{serverPricing?.deliveryDistanceSource === "osrm-snapshot" && <><span className="text-xs text-cherry/60"> · </span><a className="text-xs text-cherry/60 underline" href="/kuopio-road-distances.json.gz.b64">Road data (ODbL)</a></>}</>}</div>
                   )}
                   {tooFar && <p className="text-xs font-black text-cherry-bright">{t("order.deliveryRadius")}</p>}
                   {!minOk && (

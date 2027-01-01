@@ -1,5 +1,5 @@
 import { listItems } from "./supabase-menu";
-import { cartWeightKg, deliveryCoverageKm, deliveryFeeFor, resolveDeliveryDistanceKm } from "./delivery";
+import { cartWeightKg, deliveryCoverageKm, deliveryFeeFor, resolveDeliveryDistanceKm, deliveryDistanceSource } from "./delivery";
 import { loadSettings as loadSupabaseSettings } from "./supabase-settings";
 import { computeDiscount, todayDayH, validatePreorder } from "./lib/v3";
 import { expectedUnitPrice, priceEachLine, type LineErrorCode, type PricedLine } from "./lib/line-pricing";
@@ -19,6 +19,7 @@ export interface PricedCart {
   subtotal: number;
   deliveryFee: number;
   deliveryDistanceKm?: number;
+  deliveryDistanceSource?: ReturnType<typeof deliveryDistanceSource>;
   weightKg: number;
   discount: { title: string; amount: number; offerId?: string; freeDelivery?: boolean } | undefined;
   /** cart line key → the part of `discount.amount` that belongs to that line */
@@ -37,6 +38,7 @@ export interface PricedLines {
   subtotal: number;
   deliveryFee: number;
   deliveryDistanceKm?: number;
+  deliveryDistanceSource?: ReturnType<typeof deliveryDistanceSource>;
   weightKg: number;
   discount: { title: string; amount: number; offerId?: string; freeDelivery?: boolean } | undefined;
   /** cart line key → the part of `discount.amount` that belongs to that line */
@@ -72,6 +74,7 @@ async function totalsFor(
     subtotal,
     weightKg,
     deliveryDistanceKm,
+    ...(deliveryDistanceKm !== undefined ? { deliveryDistanceSource: deliveryDistanceSource() } : {}),
     deliveryFee,
     total,
     vat,

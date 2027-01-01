@@ -118,6 +118,7 @@ export type CartQuote = {
   subtotal: number;
   deliveryFee: number;
   deliveryDistanceKm?: number;
+  deliveryDistanceSource?: "osrm" | "osrm-snapshot" | "google" | "estimated";
   weightKg: number;
   total: number;
   vat: number;
