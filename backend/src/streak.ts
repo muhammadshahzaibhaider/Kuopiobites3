@@ -108,6 +108,7 @@ export type WalkInClaim = {
   email: string;
   note: string;
   createdAt: number;
+  decidedAt?: number;
   status: "pending" | "approved" | "rejected";
 };
 
@@ -128,6 +129,8 @@ export function normalizeWalkInClaims(raw: unknown): WalkInClaim[] {
       email: typeof value.email === "string" ? value.email.slice(0, 160) : "",
       note: typeof value.note === "string" ? value.note.slice(0, 400) : "",
       createdAt: Number(value.createdAt) || 0,
+      ...(status !== "pending" && typeof value.decidedAt === "number" && Number.isFinite(value.decidedAt) && value.decidedAt > 0
+        ? { decidedAt: value.decidedAt } : {}),
       status,
     });
   }

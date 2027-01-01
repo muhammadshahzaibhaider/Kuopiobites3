@@ -541,6 +541,23 @@ dbTest('simultaneous walk-in approvals award only one stamp',async()=>{
  query("set role service_role; select public.mutate_walkin_claim("+quote(claim)+",null,'create')");
  await Promise.all(Array.from({length:6},()=>queryAsync("set role service_role; select public.mutate_walkin_claim(null,'SC-fixture','approve')")));
  assert.equal(streak().count,1);assert.equal(query("select extra#>>'{orderStreakClaims,0,status}' from public.shop_settings"),'approved');
+ const saved=JSON.parse(query("select extra#>'{orderStreakClaims,0}' from public.shop_settings"));
+ assert.ok(saved.decidedAt > 1);
+ const retried=JSON.parse(query("set role service_role; select public.mutate_walkin_claim(null,'SC-fixture','approve')"));
+ assert.equal(retried.decidedAt,saved.decidedAt);
+ assert.equal(streak().count,1);
+});
+dbTest('walk-in decision timestamp is server-owned, delayed approval is newer and rejected claims do not stamp',()=>{
+ const base={userId:user,name:'Fixture',email:'fixture@example.invalid'};
+ const create=(id,t)=>JSON.parse(query("set role service_role; select public.mutate_walkin_claim("+quote({...base,id,createdAt:t,decidedAt:9999999999999})+",null,'create')"));
+ const decide=(id,action)=>JSON.parse(query("set role service_role; select public.mutate_walkin_claim(null,"+quote(id)+","+quote(action)+")"));
+ assert.equal(create('SC-first',1).decidedAt,undefined);
+ const rejected=decide('SC-first','reject');assert.ok(rejected.decidedAt>1);assert.equal(streak().count??0,0);
+ assert.equal(create('SC-second',2).decidedAt,undefined);
+ const approved=decide('SC-second','approve');assert.ok(approved.decidedAt>=rejected.decidedAt);
+ assert.equal(streak().count,1);
+ assert.equal(decide('SC-second','approve').decidedAt,approved.decidedAt);
+ assert.equal(streak().count,1);
 });
 dbTest('a pending walk-in claim cannot be approved while a reward is ready',()=>{
  const claim={id:'SC-held',userId:user,name:'Fixture',email:'fixture@example.invalid',note:'',createdAt:1};

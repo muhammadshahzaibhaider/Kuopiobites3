@@ -13,6 +13,7 @@ import { WebsiteNoticeSettings } from "./website-notice-settings";
 import { Bars, DataTable, EmptyState, Field, GhostBtn, Pill, PrimaryBtn, StatCard, downloadCSV, inputCls, useDelayedReady, type Col } from "./ui";
 
 import { StampDialog } from "./stamp-dialog";
+import { sortWalkInClaims } from "./walkin-stamp-order";
 
 /* ══ CUSTOMERS ══ */
 export function WalkInStreaksView() {
@@ -20,17 +21,20 @@ export function WalkInStreaksView() {
   const [rows, setRows] = useState<WalkInStreakClaim[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
+  const [orderRevision, setOrderRevision] = useState(0);
   const load = () => {
     setLoading(true);
     setLoadError(false);
     apiListWalkInStreaks().then(setRows).catch(() => setLoadError(true)).finally(() => setLoading(false));
   };
   useEffect(() => { load(); }, []);
+  const orderedRows = useMemo(() => sortWalkInClaims(rows), [rows]);
   const pending = rows.filter((row) => row.status === "pending");
   const decide = async (id: string, action: "approve" | "reject") => {
     try {
       const next = await apiResolveWalkInStreak(id, action);
       setRows((prev) => prev.map((row) => row.id === id ? next : row));
+      setOrderRevision((value) => value + 1);
       toast(action === "approve" ? "Walk-in stamp approved" : "Walk-in request rejected");
     } catch (error) {
       toast(error instanceof Error && error.message === "streak.rewardReady"
@@ -43,6 +47,7 @@ export function WalkInStreaksView() {
     { key: "email", label: "Email", render: (r) => <span className="text-xs text-cherry/70">{r.email}</span> },
     { key: "note", label: "Note", render: (r) => <span className="text-xs text-cherry/70">{r.note || "—"}</span> },
     { key: "when", label: "Requested", sort: (r) => r.createdAt, render: (r) => <span className="tabular-nums text-cherry/60">{new Date(r.createdAt).toLocaleString("fi-FI", { timeZone: "Europe/Helsinki" })}</span> },
+    { key: "decided", label: "Decided", render: (r) => <span className="tabular-nums text-cherry/60">{r.decidedAt ? new Date(r.decidedAt).toLocaleString("fi-FI", { timeZone: "Europe/Helsinki" }) : "—"}</span> },
     { key: "status", label: "Status", render: (r) => <Pill tone={r.status === "approved" ? "green" : r.status === "rejected" ? "red" : "gold"}>{r.status}</Pill> },
     { key: "act", label: "Action", render: (r) => r.status === "pending" ? (
       <span className="flex gap-1">
@@ -59,9 +64,13 @@ export function WalkInStreaksView() {
         <StatCard label="Approved" value={rows.filter((r) => r.status === "approved").length} icon="orders" tone="green" />
         <StatCard label="Rejected" value={rows.filter((r) => r.status === "rejected").length} icon="warn" tone="red" />
       </div>
+      <div className="flex items-center justify-between gap-3">
+        <span className="text-xs font-bold text-cherry/60">Most recent requests and decisions first.</span>
+        <GhostBtn onClick={() => { setOrderRevision((value) => value + 1); load(); }} disabled={loading}>Refresh</GhostBtn>
+      </div>
       <div className="overflow-hidden rounded-2xl border border-cherry/10 bg-cream-deep/40">
         {loadError ? <div role="alert" className="flex items-center gap-3 p-4 text-sm font-bold text-brick">Walk-in requests could not be loaded. <GhostBtn onClick={load}>Retry</GhostBtn></div> :
-          <DataTable rows={rows} cols={cols} id={(r) => r.id} loading={loading} search={(r, q) => r.name.toLowerCase().includes(q) || r.email.toLowerCase().includes(q) || r.note.toLowerCase().includes(q)} empty={<EmptyState icon="users" title="No walk-in stamp requests" sub="Customer and staff requests appear here for approval or rejection." />} />}
+          <DataTable rows={orderedRows} cols={cols} id={(r) => r.id} loading={loading} resetOrderOn={orderRevision} search={(r, q) => r.name.toLowerCase().includes(q) || r.email.toLowerCase().includes(q) || r.note.toLowerCase().includes(q)} empty={<EmptyState icon="users" title="No walk-in stamp requests" sub="Customer and staff requests appear here for approval or rejection." />} />}
       </div>
     </div>
   );
