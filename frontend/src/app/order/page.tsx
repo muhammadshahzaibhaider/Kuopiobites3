@@ -321,7 +321,7 @@ export default function OrderPage() {
                     </p>
                   )}
                   {validDistance && (
-                    <p className="text-xs font-bold text-cherry/60">{t("order.drivingDistance")}: {distance.toFixed(1)} km</p>
+                    <p className="text-xs font-bold text-cherry/60">{t("order.drivingDistance")}: {Number(distance.toFixed(3))} km</p>
                   )}
                   {tooFar && <p className="text-xs font-black text-cherry-bright">{t("order.deliveryRadius")}</p>}
                   {!minOk && (
