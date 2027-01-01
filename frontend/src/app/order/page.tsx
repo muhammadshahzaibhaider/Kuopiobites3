@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { quoteIdentity } from "@/lib/quote-identity";
 import AuthForm from "@/components/AuthForm";
+import DeliveryAddressPicker from "@/components/DeliveryAddressPicker";
 import { CartOutlineIcon, LineThumb, QtyStepper } from "@/components/ui";
 import { cx, eur, fmtDate, vatPct } from "@/lib/format";
 import { lineErrorKey } from "@/lib/cart-errors";
@@ -307,14 +308,7 @@ export default function OrderPage() {
                       ))}
                     </div>
                   )}
-                  <textarea
-                    rows={2}
-                    className="min-h-[64px] w-full rounded-2xl border border-cherry/20 bg-cream px-4 py-3 text-sm font-bold"
-                    placeholder={t("order.addressPlaceholder")}
-                    maxLength={200}
-                    value={address}
-                    onChange={(e) => setAddress(e.target.value)}
-                  />
+                  <DeliveryAddressPicker key={user?.id??"guest"} address={address} onChange={setAddress}/>
                   {!postalOk && address.trim() !== "" && (
                     <p className="text-xs font-bold text-cherry-bright">
                       {t("order.needPostcode")}
@@ -325,6 +319,8 @@ export default function OrderPage() {
                     <a className="text-xs text-cherry/60 underline" href="https://ryhti.syke.fi/en/front-page/services/" target="_blank" rel="noreferrer">Ryhti / Syke (CC BY 4.0)</a>
                     {(serverPricing?.deliveryDistanceSource === "osrm" || serverPricing?.deliveryDistanceSource === "osrm-snapshot") && <><span className="text-xs text-cherry/60"> · </span><a className="text-xs text-cherry/60 underline" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">© OpenStreetMap contributors</a><span className="text-xs text-cherry/60"> · </span><a className="text-xs text-cherry/60 underline" href="https://project-osrm.org/" target="_blank" rel="noreferrer">OSRM</a>{serverPricing?.deliveryDistanceSource === "osrm-snapshot" && <><span className="text-xs text-cherry/60"> · </span><a className="text-xs text-cherry/60 underline" href="/kuopio-road-distances.json.gz.b64">Road data (ODbL)</a></>}</>}</div>
                   )}
+                  {validDistance && !tooFar && <p className="text-sm font-black text-cherry">{t("order.fee")}: {deliveryFee === 0 ? t("order.free") : eur(deliveryFee)}</p>}
+                  {unverified && <p className="text-xs font-bold text-cherry-bright">{t("order.addressCorrection")}</p>}
                   {tooFar && <p className="text-xs font-black text-cherry-bright">{t("order.deliveryRadius")}</p>}
                   {!minOk && (
                     <p className="text-xs font-bold text-cherry-bright">

@@ -30,7 +30,7 @@ import { effectiveItems, loadSettings, orderStatus, priceCart, priceLines, inclu
 import { publicWebsiteNotice, readWebsiteNotice, saveWebsiteNotice, websiteNoticeSaveSchema } from "./website-notice";
 import { pendingWalkInClaim } from "./streak";
 import { openInfo, slotsFor } from "./lib/hours";
-import { routingAddress } from "./delivery";
+import { routingAddress, listPublicDeliveryAddresses } from "./delivery";
 import { checkoutFingerprint } from "./checkout-attempt";
 import type { CartLine, MenuItem, Order, Reservation, Settings, User } from "./lib/types";
 import {
@@ -154,13 +154,13 @@ app.get(googleCallbackPath, finishGoogleSignIn);
 app.use(express.json({ limit: CFG.jsonBodyLimit, strict: true }));
 // Shared catalogue responses have no user-specific middleware or Set-Cookie.
 const sharedCatalog = (req: Request) => req.method === "GET" && (
-  ["/api/categories", "/api/translations", "/api/todays-special", "/api/items"].includes(req.path)
+  ["/api/categories", "/api/translations", "/api/todays-special", "/api/items", "/api/delivery/addresses"].includes(req.path)
   || /^\/api\/items\/[^/]+$/.test(req.path)
 );
 app.use((req, res, next) => {
   if (!req.path.startsWith("/api/")) return next();
   if (sharedCatalog(req)) {
-    const stable = req.path === "/api/categories" || req.path === "/api/translations";
+    const stable = req.path === "/api/categories" || req.path === "/api/translations" || req.path === "/api/delivery/addresses";
     res.setHeader("Cache-Control", stable ? "public, max-age=600, stale-while-revalidate=1200" : "public, max-age=15, stale-while-revalidate=60");
     return next();
   }
@@ -242,6 +242,16 @@ app.get("/api/health", wrap(async (_req, res) => {
 }));
 
 app.get("/api/categories", wrap(async (_req, res) => ok(res, await listCategories())));
+// No database or user-session access: one cacheable public building list.
+app.get("/api/delivery/addresses", (_req, res) => {
+  const addresses = listPublicDeliveryAddresses();
+  if (!addresses.length) {
+    res.setHeader("Cache-Control", "no-store");
+    return fail(res, 503, "order.deliveryUnverified");
+  }
+  return ok(res, addresses);
+});
+
 /* Item topping groups store a copy of the master topping list. Filter that copy
    against the current list on the way out, so a topping deleted from the master
    list can never reach a customer dialog even before the stored rows are healed. */

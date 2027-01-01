@@ -54,3 +54,32 @@ test("default mode uses real precomputed road distance on 26 public buildings, w
  // Known public island address without a verified car route must not get a guessed free/paid delivery.
  assert.equal(await route("Etelä-Kallaveden Hietasalo 102, 70100 Kuopio"),undefined);
 });
+
+test("legacy punctuation and compact stair/unit forms resolve the exact public building", async t=>{
+ const keys=["DELIVERY_OSRM_URL","DELIVERY_DISTANCE_API_KEY","DELIVERY_ROAD_SNAPSHOT","DELIVERY_ESTIMATE_FALLBACK"];
+ const saved=Object.fromEntries(keys.map(k=>[k,process.env[k]]));
+ for(const k of keys)delete process.env[k];
+ t.after(()=>{for(const k of keys){if(saved[k]===undefined)delete process.env[k];else process.env[k]=saved[k]}});
+ t.mock.method(globalThis,"fetch",async()=>{throw Error("No outbound geocoder allowed")});
+ const canonical="Nurmitie 11, 70700 Kuopio";
+ for(const legacy of ["Nurmitie 11A21 70700", "Nurmitie 11, A 21. 70700. Kuopio", "Nurmitie 11, 70700, Kuopio", "Nurmitie, 11 A 21, 70700", "Nurmitie 11A 21\n70700", "Nurmitie 11a 21 70700", "Nurmitie 11 A21, 70 700, Kuopio"]){
+  const km=await route(legacy);
+  assert.equal(km,await route(canonical),legacy);
+  assert.equal(deliveryFeeFor(settings,km,0),6,legacy);
+ }
+ for(const invalid of ["Nurmitie 9999A21 70700","Nurmitie 11A21 70100","Nurmitie 11A21 70700 Helsinki","Nurmitie 11A21 80100","Nurmitie 11 21 70700","Nurmitie 11A21 70700 70100","70700 Kuopio","Nurmitie 11A21","Ahkiotie 2A12, 70200, Kuopio"]){
+  assert.equal(await route(invalid),undefined,invalid);
+ }
+});
+
+test("public suggestion list only includes locally routable registered building labels",async()=>{
+ const {listPublicDeliveryAddresses}=await import("../src/delivery.ts");
+ const list=listPublicDeliveryAddresses();
+ assert.equal(list.length,12253);
+ assert.equal(new Set(list).size,list.length);
+ assert.ok(list.includes("Nurmitie 11, 70700 Kuopio"));
+ assert.ok(!list.includes("Etelä-kallaveden hietasalo 102, 70100 Kuopio"));
+ assert.ok(list.every(label=>/70\d{3} Kuopio$/.test(label)));
+ for(const label of list)assert.ok(Number.isFinite(await route(label)));
+ assert.strictEqual(listPublicDeliveryAddresses(),list);
+});
