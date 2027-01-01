@@ -6,6 +6,7 @@ import type { CartLine, DeliveryRule, MenuItem, Settings } from "./lib/types";
 
 const DISTANCE_CACHE_TTL_MS = 10 * 60_000;
 const distanceCache = new Map<string, { expiresAt: number; km: number | null }>();
+const roadInFlight = new Map<string, Promise<number | undefined>>();
 const ORIGIN = "Jalkasenkatu 7, 70820 Kuopio, Finland";
 // Restored no-key compatibility: use only publicly registered building coordinates, never a
 // postcode centroid or remote customer-address geocoder. Old delivery policy estimated
@@ -47,7 +48,7 @@ function haversineKm(a: Point, b: Point): number {
   const v = Math.sin(rad(b[0]-a[0])/2)**2 + Math.cos(rad(a[0]))*Math.cos(rad(b[0]))*Math.sin(rad(b[1]-a[1])/2)**2;
   return 6371 * 2 * Math.asin(Math.sqrt(Math.min(1, v)));
 }
-function localEstimatedKm(address: string): number | undefined {
+function localRoutePoints(address: string): { origin: Point; points: Point[]; key: string } | undefined {
   const index = loadAddressSnapshot();
   const key = canonicalAddressKey(routingAddress(address));
   if (!index || !key || key.length > 200) return undefined;
@@ -57,7 +58,12 @@ function localEstimatedKm(address: string): number | undefined {
   // A registry may list adjacent buildings at one address. Accept a single cluster;
   // reject conflicting far-apart coordinates rather than guessing the destination.
   if (points.some(p => points.some(q => haversineKm(p,q) > 0.50))) return undefined;
-  const estimate = Math.max(...points.map(p => haversineKm(origins[0], p))) * DRIVING_FACTOR;
+  return {origin: origins[0], points: [...new Map(points.map(p => [p.join(","), p])).values()], key};
+}
+function localEstimatedKm(address: string): number | undefined {
+  const result = localRoutePoints(address);
+  if (!result) return undefined;
+  const estimate = Math.max(...result.points.map(p => haversineKm(result.origin, p))) * DRIVING_FACTOR;
   return Math.ceil(estimate * 1000) / 1000;
 }
 // Match the storefront postcode format. Keep the saved courier address unchanged.
@@ -81,8 +87,72 @@ function building(value: unknown): string | undefined {
   return match[1].trim() + " " + match[2].replace("–", "-") + ", " + match[3] + " Kuopio";
 }
 
+/** Source of the number shown in a successful quote; never label an estimate as road routing. */
+export function deliveryDistanceSource(): "osrm" | "google" | "estimated" {
+  return process.env.DELIVERY_OSRM_URL?.trim() ? "osrm" :
+    process.env.DELIVERY_DISTANCE_API_KEY?.trim() ? "google" : "estimated";
+}
+
+/** A private OSRM instance uses validated public building coordinates only.
+ * Table distance is along the fastest drivable route, not a straight-line
+ * estimate. No fallback_speed, no public demo endpoint and no apartment data.
+ * A provider error fails closed; a building cluster uses the maximum of its
+ * verified road distances, retaining the prior conservative cluster policy.
+ */
+async function osrmDrivingKm(local: NonNullable<ReturnType<typeof localRoutePoints>>, base: string): Promise<number | undefined> {
+  try {
+    const endpoint = new URL(base);
+    if (!["http:", "https:"].includes(endpoint.protocol) || endpoint.username || endpoint.password ||
+        endpoint.search || endpoint.hash || /(^|\.)project-osrm\.org$|(^|\.)openstreetmap\.de$/i.test(endpoint.hostname)) return undefined;
+    const all = [local.origin, ...local.points];
+    const coordinates = all.map(([lat, lon]) => `${lon},${lat}`).join(";");
+    const url = new URL(endpoint.href.replace(/\/$/, "") + "/table/v1/driving/" + coordinates);
+    url.searchParams.set("sources", "0");
+    url.searchParams.set("destinations", local.points.map((_, i) => String(i + 1)).join(";"));
+    url.searchParams.set("annotations", "distance");
+    url.searchParams.set("radiuses", all.map(() => "150").join(";"));
+    const response = await fetch(url, { signal: AbortSignal.timeout(3500), cache: "no-store", redirect: "error" });
+    if (!response.ok) return undefined;
+    const data = await response.json() as {
+      code?: string; distances?: Array<Array<number | null>>;
+      sources?: Array<{distance?: number}>; destinations?: Array<{distance?: number}>;
+      fallback_speed_cells?: Array<unknown>;
+    };
+    const distances = data.distances?.[0];
+    const waypoints = [...(data.sources ?? []), ...(data.destinations ?? [])];
+    if (data.code !== "Ok" || data.fallback_speed_cells?.length ||
+        !Array.isArray(distances) || data.distances?.length !== 1 || distances.length !== local.points.length ||
+        data.sources?.length !== 1 || data.destinations?.length !== local.points.length ||
+        waypoints.some(w => typeof w.distance !== "number" || !Number.isFinite(w.distance) || w.distance < 0 || w.distance > 150) ||
+        distances.some(d => typeof d !== "number" || !Number.isFinite(d) || d < 0)) return undefined;
+    // OSRM gives fractional metres. Round up to integer metres, then retain
+    // the existing raw-km eligibility and tenth-km billing logic.
+    return Math.ceil(Math.max(...distances as number[])) / 1000;
+  } catch { return undefined; }
+}
+
+async function resolveOsrmDistance(address: string, base: string): Promise<number | undefined> {
+  const local = localRoutePoints(address);
+  if (!local) return undefined;
+  const cacheKey = createHash("sha256").update("osrm:" + base + ":" + local.key).digest("hex");
+  const cached = distanceCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) return cached.km ?? undefined;
+  const pending = roadInFlight.get(cacheKey);
+  if (pending) return pending;
+  const request = osrmDrivingKm(local, base);
+  roadInFlight.set(cacheKey, request);
+  try {
+    const km = await request;
+    if (distanceCache.size >= 500) distanceCache.delete(distanceCache.keys().next().value!);
+    distanceCache.set(cacheKey, {expiresAt: Date.now() + (km === undefined ? 5000 : DISTANCE_CACHE_TTL_MS), km: km ?? null});
+    return km;
+  } finally { roadInFlight.delete(cacheKey); }
+}
+
 export async function resolveDeliveryDistanceKm(address: string | undefined): Promise<number | undefined> {
   if (!address || address.length > 200) return undefined;
+  const osrm = process.env.DELIVERY_OSRM_URL?.trim();
+  if (osrm) return resolveOsrmDistance(address, osrm);
   const googleKey = process.env.DELIVERY_DISTANCE_API_KEY?.trim();
   if (!googleKey) return process.env.DELIVERY_ESTIMATE_FALLBACK === "off" ? undefined : localEstimatedKm(address);
   const normalized = building(routingAddress(address));
@@ -170,4 +240,5 @@ export function deliveryCoverageKm(settings: Pick<Settings, "radiusKm" | "delive
 /** Guarded in-memory test hook; production uses the real provider integration. */
 export function clearDeliveryDistanceCacheForTests(): void {
   distanceCache.clear();
+  roadInFlight.clear();
 }
