@@ -36,6 +36,10 @@ async function fixturePage(viewport = { width: 1280, height: 900 }, noticeRespon
         return send({ user: null, role: request.headers()["x-session-scope"] === "staff" ? role : null });
       case "/api/translations":
         return send({});
+      case "/api/orders/history":
+        return send({ orders: [], total: 0 });
+      case "/api/admin/dashboard":
+        return send({ ordersToday: 0, revenueToday: 0, upcomingReservations: 0, signupsToday: 0 });
       case "/api/analytics/report":
         return route.fulfill({ status: 503, json: { error: "analytics.fixtureUnavailable" } });
       case adminUrl:

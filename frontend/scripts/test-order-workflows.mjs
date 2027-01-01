@@ -34,7 +34,7 @@ try {
   let status = "placed", estimateCalls = 0, settingsPatch, signouts = 0;
   let ordersUnavailable = false, deniedPath = "";
   let orderReads = 0, reservationReads = 0;
-  let accountReads = 0, failOnce = false;
+  let accountReads = 0, failOnce = false, malformedTodayHistory = false;
   let queue = [ticket];
   let settings = { ...DEFAULT_SETTINGS, deliveryEnabled: true, paused: false };
   await context.route("**/*", async (route) => {
@@ -82,7 +82,16 @@ try {
       return staff ? send(active) : fail(403, "auth.forbidden");
     }
     if (path === "/api/orders/history") {
-      const orders = queue.map((row) => row === ticket ? { ...row, status } : row);
+      let orders = queue.map((row) => row === ticket ? { ...row, status } : row);
+      if (url.searchParams.get("today") === "1") {
+        if (malformedTodayHistory) return send([]);
+        assert.equal(req.headers()["x-session-scope"], "staff");
+        const day = ts => new Intl.DateTimeFormat("en-CA", {timeZone:"Europe/Helsinki"}).format(ts);
+        orders = orders.filter(row => day(row.createdAt) === day(Date.now()) && ["paid","refunded"].includes(row.paymentStatus));
+        const limit = Number(url.searchParams.get("limit"));
+        const offset = (Number(url.searchParams.get("page"))-1)*limit;
+        return send({ orders: orders.slice(offset,offset+limit), total: orders.length });
+      }
       return send({ orders, total: orders.length });
     }
     if (path === "/api/admin/dashboard") return send({ ordersToday: 1, revenueToday: 10, upcomingReservations: 0, signupsToday: 0 });
@@ -221,6 +230,57 @@ try {
   }
   await page.getByText("KB-browser", { exact: true }).first().waitFor({ state: "hidden" });
   console.log("PASS: accepted ticket progresses from preparing to ready and completed");
+  const todayCancelled = { ...ticket, id: "KB-cancelled-today", type: "delivery", status: "cancelled" };
+  const yesterday = { ...ticket, id: "KB-yesterday", createdAt: Date.now() - 86400000, status: "completed" };
+  const unpaid = { ...ticket, id: "KB-unpaid", status: "placed", paymentStatus: "pending" };
+  const transitioning = { ...ticket, id: "KB-transition", status: "preparing" };
+  queue = [ticket, todayCancelled, yesterday, unpaid, transitioning];
+  // Use the actual sidebar link: the tab chip itself contains a nested close button.
+  const dashboardNav = page.getByRole("navigation", {name:"Admin sections"});
+  await dashboardNav.hover();
+  await dashboardNav.getByRole("button", { name:"Dashboard", exact:true }).click();
+  await page.getByRole("heading", {name:"Dashboard",exact:true}).waitFor();
+  const todaysList = page.getByRole("list", { name: "Today's order list" });
+  await page.getByRole("heading", { name: "Today's Orders" }).waitFor();
+  await todaysList.getByRole("button",{name:/KB-browser.*Pickup.*completed/i}).waitFor();
+  await todaysList.getByRole("button",{name:/KB-cancelled-today.*Delivery.*cancelled/i}).waitFor();
+  await todaysList.getByRole("button",{name:/KB-transition.*preparing/i}).waitFor();
+  assert.equal(await todaysList.getByText("KB-yesterday", {exact:true}).count(),0);
+  assert.equal(await todaysList.getByText("KB-unpaid", {exact:true}).count(),0);
+  transitioning.status = "completed";
+  await todaysList.getByRole("button",{name:/KB-transition.*completed/i}).waitFor({timeout:12000});
+  // A completed order remains visible without manually refreshing the page.
+  assert.equal(await todaysList.getByText("KB-browser",{exact:true}).count(),1);
+  const extras = Array.from({length:10},(_,i)=>({...ticket,id:"KB-today-extra-"+i,status:"completed"}));
+  queue = [ticket,todayCancelled,transitioning,...extras,yesterday,unpaid];
+  await page.getByRole("button",{name:"Refresh totals",exact:true}).click();
+  await page.getByText("Page 1 of 2",{exact:true}).waitFor();
+  assert.equal(await todaysList.getByRole("button").count(),12);
+  await page.getByRole("button",{name:"Next",exact:true}).click();
+  await page.getByText("Page 2 of 2",{exact:true}).waitFor();
+  assert.equal(await todaysList.getByRole("button").count(),1);
+  await page.getByRole("button",{name:"Previous",exact:true}).click();
+  await todaysList.getByRole("button",{name:/KB-browser.*completed/i}).waitFor();
+  malformedTodayHistory = true;
+  await page.getByRole("button",{name:"Refresh totals",exact:true}).click();
+  await page.getByText(/Today's orders could not be refreshed/).waitFor();
+  assert.equal(await todaysList.getByText("KB-browser",{exact:true}).count(),1);
+  malformedTodayHistory = false;
+  await page.getByRole("button",{name:"Refresh totals",exact:true}).click();
+  await page.getByText(/Today's orders could not be refreshed/).waitFor({state:"hidden"});
+  await page.setViewportSize({width:390,height:844});
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  await page.setViewportSize({width:1280,height:900});
+  console.log("PASS: dashboard retains same-day completed/cancelled orders, live transition, excludes old/unpaid, paginates and fits mobile");
+  queue = [ticket];
+  await dashboardNav.hover();
+  await dashboardNav.getByRole("button",{name:"Live Queue",exact:true}).click();
+  await page.getByRole("heading",{name:"Live Queue",exact:true}).waitFor();
+  // Restore the collapsed sidebar before the existing table-interaction tests.
+  // The desktop sidebar intentionally expands over the first table column.
+  await page.mouse.move(1000,250);
+  await page.waitForFunction(()=>document.querySelector('aside[aria-label="Admin navigation"]').getBoundingClientRect().width < 100);
+
 
   const old = { ...ticket, id: "KB-old", createdAt: Date.now() - 5 * 86400000, status: "cancelled" };
   const ready = { ...ticket, id: "KB-ready", status: "ready" };

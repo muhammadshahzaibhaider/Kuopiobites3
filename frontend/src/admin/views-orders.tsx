@@ -20,7 +20,7 @@ const HISTORY_SORT_COLUMNS: Record<string, string> = {
 
 /* ══ DASHBOARD ══ */
 export function DashboardView({ go }: { go: (v: string) => void }) {
-  const { orders, orderStatus, settings, saveSettings, logAudit, toast, staffRole } = useShop();
+  const { orders, orderStatus, settings, saveSettings, logAudit, toast, staffRole, kitchenOrderRead } = useShop();
   const { t } = useLang();
   const [range, setRange] = useState<7 | 30>(7);
   const [savingDelivery, setSavingDelivery] = useState(false);
@@ -28,6 +28,74 @@ export function DashboardView({ go }: { go: (v: string) => void }) {
   const [totals, setTotals] = useState<DashboardTotals | null>(null);
   const [summaryRefresh, setSummaryRefresh] = useState(0);
   const [summaryError, setSummaryError] = useState(false);
+  const [reportRefresh, setReportRefresh] = useState(0);
+  const [todayPage, setTodayPage] = useState(1);
+  const [todayRecords, setTodayRecords] = useState<{ key: string; orders: Order[]; total: number; updatedAt: number }>();
+  const [todayError, setTodayError] = useState<string | null>(null);
+  const [summaryUpdated, setSummaryUpdated] = useState<{ day:string; time:number }>();
+  const today = todayStrHelsinki();
+  const todayKey = today + ":" + todayPage;
+  const currentToday = todayRecords?.key === todayKey ? todayRecords : undefined;
+  const pageSize = 12;
+  // React to meaningful ticket transitions, not every five-second kitchen poll.
+  // A slower visible-only reconciliation also covers orders completed elsewhere
+  // between polls and Helsinki midnight. The history API remains authoritative.
+  const ticketRevision = orders.map(o => `${o.id}:${orderStatus(o)}:${o.paymentStatus}:${o.refunded ?? false}`).sort().join("|");
+  const previousRevision = useRef(ticketRevision);
+  useEffect(() => {
+    if (previousRevision.current !== ticketRevision) {
+      previousRevision.current = ticketRevision;
+      setSummaryRefresh(value => value + 1);
+    }
+  }, [ticketRevision]);
+  // A ticket may be seen by today's history before the active-order poll, then
+  // complete between polls. No change in the active feed's ID list would occur.
+  // Reconcile a missing/changed paid open ticket once after a newer successful
+  // kitchen snapshot, without fetching history on every unchanged poll.
+  const activeStatuses = ["placed", "accepted", "preparing", "ready"];
+  const liveStatus = new Map(orders.map(o => [o.id, orderStatus(o)]));
+  const mismatch = currentToday?.orders
+    .filter(o => !o.refunded && o.paymentStatus === "paid" && activeStatuses.includes(orderStatus(o)) &&
+      liveStatus.get(o.id) !== orderStatus(o))
+    .map(o => `${o.id}:${orderStatus(o)}:${liveStatus.get(o.id) ?? "missing"}`).sort().join("|") ?? "";
+  const reconciledMismatch = useRef("");
+  useEffect(() => {
+    if (!mismatch) { reconciledMismatch.current = ""; return; }
+    if (!currentToday || kitchenOrderRead.failed || kitchenOrderRead.lastSuccess === null ||
+        kitchenOrderRead.lastSuccess <= currentToday.updatedAt) return;
+    const signature = todayKey + ":" + mismatch;
+    if (signature !== reconciledMismatch.current) {
+      reconciledMismatch.current = signature;
+      setSummaryRefresh(value => value + 1);
+    }
+  }, [mismatch, todayKey, currentToday, kitchenOrderRead.lastSuccess, kitchenOrderRead.failed]);
+  useEffect(() => { setTodayPage(1); }, [today]);
+  useEffect(() => {
+    const refreshVisible = () => { if (document.visibilityState === "visible") setSummaryRefresh(value => value + 1); };
+    const timer = window.setInterval(refreshVisible, 60_000);
+    document.addEventListener("visibilitychange", refreshVisible);
+    return () => { window.clearInterval(timer); document.removeEventListener("visibilitychange", refreshVisible); };
+  }, []);
+  useEffect(() => {
+    let active = true;
+    setTodayError(null);
+    apiOrderHistory(`mode=history&today=1&sort=created_at&direction=desc&page=${todayPage}&limit=${pageSize}`)
+      .then(value => {
+        if (!active) return;
+        // Do not render a malformed/history outage response as an empty or
+        // fabricated order list; keep last known good data and mark the error.
+        if (!value || !Array.isArray(value.orders) || !Number.isSafeInteger(value.total) || value.total < 0 ||
+            !value.orders.every(row => row && typeof row.id === "string" && Number.isFinite(row.createdAt) &&
+              Number.isFinite(row.total) && (row.type === "delivery" || row.type === "pickup")))
+          throw new Error("Invalid today-order history response");
+        const maxPage = Math.max(1, Math.ceil(value.total / pageSize));
+        if (todayPage > maxPage) { setTodayPage(maxPage); return; }
+        setTodayRecords({ key: todayKey, orders: value.orders, total: value.total, updatedAt: Date.now() });
+      })
+      .catch(() => { if (active) setTodayError(todayKey); });
+    return () => { active = false; };
+  }, [todayKey, todayPage, summaryRefresh]);
+
   const deliveryOn = settings.deliveryEnabled !== false;
   const ready = useDelayedReady("dash");
   useEffect(() => {
@@ -35,14 +103,13 @@ export function DashboardView({ go }: { go: (v: string) => void }) {
     let active = true;
     apiAnalyticsReport(range).then((value) => { if (active) setReport(value); }).catch(() => { if (active) setReport(null); });
     return () => { active = false; };
-  }, [range, staffRole, summaryRefresh]);
+  }, [range, staffRole, reportRefresh]);
   useEffect(() => {
     let active = true;
     setSummaryError(false);
-    apiDashboardTotals().then((value) => { if (active) setTotals(value); }).catch(() => { if (active) setSummaryError(true); });
+    apiDashboardTotals().then((value) => { if (active) { setTotals(value); setSummaryUpdated({ day: today, time: Date.now() }); } }).catch(() => { if (active) setSummaryError(true); });
     return () => { active = false; };
-  }, [summaryRefresh]);
-  const today = todayStrHelsinki();
+  }, [summaryRefresh, today]);
 
   const pending = orders.filter((o) => ["placed", "accepted", "preparing"].includes(orderStatus(o)) && !o.refunded).length;
   const offCount = Object.values(settings.offItems).filter((s) => s.off || s.offToday === today).length;
@@ -53,24 +120,24 @@ export function DashboardView({ go }: { go: (v: string) => void }) {
   })), [report]);
 
   const top = useMemo((): [string, number][] => (report?.items ?? []).slice(0, 5).map((item) => [item.name, item.quantity]), [report]);
-  const revenueToday = report?.revenueByDay.at(-1)?.revenue ?? totals?.revenueToday;
-
-  const feed = useMemo(() => [...orders].sort((a, b) => b.createdAt - a.createdAt).slice(0, 6), [orders]);
+  const liveTotals = summaryUpdated?.day === today ? totals : null;
+  const revenueToday = liveTotals?.revenueToday;
 
   if (!ready) return <SkeletonRows n={8} />;
   return (
     <div className="space-y-5">
       <div className="flex items-center justify-end gap-3">
         {summaryError && <span role="alert" className="text-xs font-bold text-brick">Dashboard totals could not be loaded.</span>}
-        <GhostBtn onClick={() => setSummaryRefresh((value) => value + 1)}>Refresh totals</GhostBtn>
+        {summaryUpdated?.day === today && <span className="text-xs text-cherry/60">Totals updated {new Intl.DateTimeFormat("en-GB",{timeStyle:"short",timeZone:"Europe/Helsinki"}).format(summaryUpdated.time)} (Finland)</span>}
+        <GhostBtn onClick={() => { setSummaryRefresh(value => value + 1); setReportRefresh(value => value + 1); }}>Refresh totals</GhostBtn>
       </div>
       <div className="grid gap-3 sm:grid-cols-3 xl:grid-cols-6">
-        <StatCard label={t("admin.orders") + " today"} value={totals?.ordersToday ?? "—"} icon="orders" onClick={() => go("orders.history")} />
+        <StatCard label={t("admin.orders") + " today"} value={liveTotals?.ordersToday ?? "—"} icon="orders" onClick={() => go("orders.history")} />
         <StatCard label="Revenue today" value={revenueToday === undefined ? "—" : eur(revenueToday)} icon="analytics" tone="green" onClick={() => go("analytics.sales")} />
         <StatCard label="Pending orders" value={pending} icon="clock" tone="orange" onClick={() => go("orders.queue")} />
-        <StatCard label="Reservations" value={totals?.upcomingReservations ?? "—"} icon="calendar" onClick={() => go("dining.list")} />
+        <StatCard label="Reservations" value={liveTotals?.upcomingReservations ?? "—"} icon="calendar" onClick={() => go("dining.list")} />
         <StatCard label="Off-menu items" value={offCount} icon="warn" tone={offCount ? "red" : "gray"} onClick={() => go("menu.off")} />
-        <StatCard label="New sign-ups" value={totals?.signupsToday ?? "—"} icon="users" tone="gold" onClick={() => go("customers")} />
+        <StatCard label="New sign-ups" value={liveTotals?.signupsToday ?? "—"} icon="users" tone="gold" onClick={() => go("customers")} />
       </div>
 
       <div className="grid gap-4 lg:grid-cols-3">
@@ -102,19 +169,36 @@ export function DashboardView({ go }: { go: (v: string) => void }) {
 
       <div className="grid gap-4 lg:grid-cols-3">
         <div className="rounded-2xl border border-cherry/10 bg-cream-deep p-4 lg:col-span-2">
-          <p className="text-[11px] font-black uppercase tracking-wide text-cherry/50">Live feed</p>
-          <ul className="mt-2 divide-y divide-cherry/5">
-            {feed.map((o) => (
-              <li key={o.id}>
-                <button onClick={() => go("orders.queue")} className="flex w-full items-center gap-3 py-2 text-left text-sm hover:bg-cream">
-                  <span className="font-black text-cherry">{o.id}</span>
-                  <span className="text-xs text-cherry/60">{fmtDT(o.createdAt)} · {o.customer.name}</span>
-                  <span className="ml-auto font-black tabular-nums">{eur(o.total)}</span>
-                  <Pill tone={statusTone(orderStatus(o))}>{orderStatus(o)}</Pill>
-                </button>
-              </li>
-            ))}
-          </ul>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm font-black text-cherry">Today's Orders</h2>
+            <span className="text-xs font-bold text-cherry/60">{today} · Finland time{currentToday ? ` · ${currentToday.total} orders` : ""}</span>
+          </div>
+          {todayError === todayKey && <p role="alert" className="mt-2 text-xs font-bold text-brick">Today's orders could not be refreshed. {currentToday ? "Showing last available data." : "Refresh totals to retry."}</p>}
+          {!currentToday && todayError !== todayKey && <p role="status" className="mt-3 text-sm text-cherry/60">Loading today's orders…</p>}
+          {currentToday && <>
+            <p className="mt-1 text-xs text-cherry/60">Updated {new Intl.DateTimeFormat("en-GB",{timeStyle:"short",timeZone:"Europe/Helsinki"}).format(currentToday.updatedAt)} · Paid and refunded orders</p>
+            {currentToday.orders.length === 0 && <p className="py-6 text-sm text-cherry/60">No confirmed orders today.</p>}
+            <ul aria-label="Today's order list" className="mt-2 divide-y divide-cherry/5">
+              {currentToday.orders.map((o) => {
+                const status = orderStatus(o);
+                const finished = status === "completed" || status === "cancelled" || o.refunded;
+                return <li key={o.id}>
+                  <button onClick={() => go(finished ? "orders.history" : "orders.queue")} className="flex w-full flex-wrap items-center gap-x-3 gap-y-1 py-3 text-left text-sm hover:bg-cream">
+                    <span className="font-black text-cherry">{o.id}</span>
+                    <span className="text-xs text-cherry/60">{fmtDT(o.createdAt)} · {t(o.type === "delivery" ? "order.delivery" : "order.pickup")}</span>
+                    <span className="ml-auto font-black tabular-nums">{eur(o.total)}</span>
+                    <Pill tone={statusTone(status)}>{status}</Pill>
+                    {o.refunded && <Pill tone="red">refunded</Pill>}
+                  </button>
+                </li>;
+              })}
+            </ul>
+            {currentToday.total > pageSize && <div className="mt-3 flex items-center justify-between gap-2 text-xs">
+              <GhostBtn disabled={todayPage <= 1} onClick={() => setTodayPage(p => Math.max(1,p-1))}>Previous</GhostBtn>
+              <span>Page {todayPage} of {Math.ceil(currentToday.total / pageSize)}</span>
+              <GhostBtn disabled={todayPage * pageSize >= currentToday.total} onClick={() => setTodayPage(p => p+1)}>Next</GhostBtn>
+            </div>}
+          </>}
         </div>
         <div className="space-y-2 rounded-2xl border border-cherry/10 bg-cream-deep p-4">
           <p className="text-[11px] font-black uppercase tracking-wide text-cherry/50">Quick actions</p>
