@@ -15,6 +15,8 @@ const DRIVING_FACTOR = 1.3;
 type Point = [number, number];
 type AddressSnapshot = { source: string; addresses: Record<string, Point[]> };
 let addressSnapshot: Map<string, Point[]> | undefined;
+let addressSnapshotHash: string | undefined;
+let roadDistanceSnapshot: Map<string, number | null> | undefined;
 function canonicalAddressKey(value: string): string | undefined {
   const text = value.normalize("NFC").trim().replace(/–/g, "-").replace(/\s+/g, " ");
   const match = /^(.+?)\s*,?\s+(70\d{3})(?: kuopio)?(?:,? (?:finland|suomi))?$/iu.exec(text);
@@ -30,7 +32,8 @@ function loadAddressSnapshot(): Map<string, Point[]> | undefined {
     const candidates = [typeof __dirname !== "undefined" ? resolve(__dirname, "../data", fileName) : "", resolve(process.cwd(), "data", fileName), resolve(process.cwd(), "backend/data", fileName)];
     const snapshotFile = candidates.find(p => p && existsSync(p));
     if (!snapshotFile) return undefined;
-    const data = JSON.parse(gunzipSync(readFileSync(snapshotFile)).toString("utf8")) as AddressSnapshot;
+    const bytes = readFileSync(snapshotFile);
+    const data = JSON.parse(gunzipSync(bytes).toString("utf8")) as AddressSnapshot;
     const index = new Map<string, Point[]>();
     for (const [key, points] of Object.entries(data.addresses)) {
       const normalized = canonicalAddressKey(key);
@@ -39,6 +42,7 @@ function loadAddressSnapshot(): Map<string, Point[]> | undefined {
       if (verified.length) index.set(normalized, [...(index.get(normalized) ?? []), ...verified]);
     }
     if (!index.has(canonicalAddressKey(ORIGIN)!) || index.size < 1000) return undefined;
+    addressSnapshotHash = createHash("sha256").update(bytes).digest("hex");
     addressSnapshot = index;
     return index;
   } catch { return undefined; }
@@ -66,6 +70,53 @@ function localEstimatedKm(address: string): number | undefined {
   const estimate = Math.max(...result.points.map(p => haversineKm(result.origin, p))) * DRIVING_FACTOR;
   return Math.ceil(estimate * 1000) / 1000;
 }
+// One fixed restaurant permits precomputing the real OSRM car routes from the
+// ODbL road graph to all public building points. No service or API key is
+// needed at checkout. A snapshot is valid only for the exact address-data
+// artifact and restaurant origin on which the routes were calculated.
+function roadPointKey(point: Point): string {
+  return point.map(x => x.toFixed(6)).join(",");
+}
+function loadRoadDistanceSnapshot(): Map<string, number | null> | undefined {
+  if (roadDistanceSnapshot) return roadDistanceSnapshot;
+  const addresses = loadAddressSnapshot();
+  if (!addresses || !addressSnapshotHash) return undefined;
+  try {
+    const fileName = "kuopio-road-distances.json.gz.b64";
+    const candidates = [typeof __dirname !== "undefined" ? resolve(__dirname, "../data", fileName) : "", resolve(process.cwd(), "data", fileName), resolve(process.cwd(), "backend/data", fileName)];
+    const file = candidates.find(p => p && existsSync(p));
+    if (!file) return undefined;
+    const data = JSON.parse(gunzipSync(Buffer.from(readFileSync(file, "utf8").trim(), "base64")).toString("utf8")) as {
+      schema?: number; license?: string; osmTimestamp?: string; origin?: Point;
+      maxSnapMetres?: number; addressSnapshotSha256?: string; distanceMetres?: Record<string, number | null>;
+    };
+    const origins = addresses.get(canonicalAddressKey(ORIGIN)!);
+    if (data.schema !== 1 || data.license !== "ODbL-1.0" || !Number.isFinite(Date.parse(data.osmTimestamp ?? "")) ||
+        data.maxSnapMetres !== 150 || data.addressSnapshotSha256 !== addressSnapshotHash || !data.distanceMetres ||
+        !data.origin || origins?.length !== 1 || roadPointKey(origins[0]) !== roadPointKey(data.origin)) return undefined;
+    const expected = new Set([...addresses.values()].flat().map(roadPointKey));
+    const road = new Map<string, number | null>();
+    for (const k of expected) {
+      if (!Object.hasOwn(data.distanceMetres, k)) return undefined;
+      const km = data.distanceMetres[k];
+      if (km !== null && (!Number.isSafeInteger(km) || km < 0)) return undefined;
+      road.set(k, km);
+    }
+    if (road.size < 1000) return undefined;
+    roadDistanceSnapshot = road;
+    return road;
+  } catch { return undefined; }
+}
+function offlineRoadKm(address: string): number | undefined {
+  const local = localRoutePoints(address);
+  const road = loadRoadDistanceSnapshot();
+  if (!local || !road) return undefined;
+  const distances = local.points.map(p => road.get(roadPointKey(p)));
+  // No silent straight-line fallback, or choosing a cheaper destination from
+  // a multi-building cluster, when any destination is unverified/unroutable.
+  if (distances.some(d => d === null || d === undefined)) return undefined;
+  return Math.max(...distances as number[]) / 1000;
+}
 // Match the storefront postcode format. Keep the saved courier address unchanged.
 export function routingAddress(address: string): string {
   const trimmed = address.trim();
@@ -88,9 +139,10 @@ function building(value: unknown): string | undefined {
 }
 
 /** Source of the number shown in a successful quote; never label an estimate as road routing. */
-export function deliveryDistanceSource(): "osrm" | "google" | "estimated" {
+export function deliveryDistanceSource(): "osrm" | "osrm-snapshot" | "google" | "estimated" {
   return process.env.DELIVERY_OSRM_URL?.trim() ? "osrm" :
-    process.env.DELIVERY_DISTANCE_API_KEY?.trim() ? "google" : "estimated";
+    process.env.DELIVERY_DISTANCE_API_KEY?.trim() ? "google" :
+    process.env.DELIVERY_ROAD_SNAPSHOT === "off" ? "estimated" : "osrm-snapshot";
 }
 
 /** A private OSRM instance uses validated public building coordinates only.
@@ -154,7 +206,10 @@ export async function resolveDeliveryDistanceKm(address: string | undefined): Pr
   const osrm = process.env.DELIVERY_OSRM_URL?.trim();
   if (osrm) return resolveOsrmDistance(address, osrm);
   const googleKey = process.env.DELIVERY_DISTANCE_API_KEY?.trim();
-  if (!googleKey) return process.env.DELIVERY_ESTIMATE_FALLBACK === "off" ? undefined : localEstimatedKm(address);
+  if (!googleKey) {
+    if (process.env.DELIVERY_ROAD_SNAPSHOT !== "off") return offlineRoadKm(address);
+    return process.env.DELIVERY_ESTIMATE_FALLBACK === "off" ? undefined : localEstimatedKm(address);
+  }
   const normalized = building(routingAddress(address));
   if (!normalized) return undefined;
 
