@@ -234,7 +234,11 @@ try {
   const unpaid = { ...ticket, id: "KB-unpaid", status: "placed", paymentStatus: "pending" };
   const transitioning = { ...ticket, id: "KB-transition", status: "preparing" };
   queue = [ticket, todayCancelled, yesterday, unpaid, transitioning];
-  await page.getByRole("button", { name: "Dashboard", exact: true }).first().click();
+  // Use the actual sidebar link: the tab chip itself contains a nested close button.
+  const dashboardNav = page.getByRole("navigation", {name:"Admin sections"});
+  await dashboardNav.hover();
+  await dashboardNav.getByRole("button", { name:"Dashboard", exact:true }).click();
+  await page.getByRole("heading", {name:"Dashboard",exact:true}).waitFor();
   const todaysList = page.getByRole("list", { name: "Today's order list" });
   await page.getByRole("heading", { name: "Today's Orders" }).waitFor();
   await todaysList.getByRole("button",{name:/KB-browser.*Pickup.*completed/i}).waitFor();
@@ -261,8 +265,9 @@ try {
   await page.setViewportSize({width:1280,height:900});
   console.log("PASS: dashboard retains same-day completed/cancelled orders, live transition, excludes old/unpaid, paginates and fits mobile");
   queue = [ticket];
-  await page.getByRole("navigation",{name:"Admin sections"}).hover();
-  await page.getByRole("button",{name:"Live Queue",exact:true}).click();
+  await dashboardNav.hover();
+  await dashboardNav.getByRole("button",{name:"Live Queue",exact:true}).click();
+  await page.getByRole("heading",{name:"Live Queue",exact:true}).waitFor();
 
 
   const old = { ...ticket, id: "KB-old", createdAt: Date.now() - 5 * 86400000, status: "cancelled" };
