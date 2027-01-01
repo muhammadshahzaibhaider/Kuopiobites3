@@ -124,7 +124,11 @@ test("only verified road distances can qualify for delivery", async t => {
       rows:[{elements:[{status:"OK", distance:{value:meters}}]}]});
   });
   delete process.env.DELIVERY_DISTANCE_API_KEY;
+  const previousFallback = process.env.DELIVERY_ESTIMATE_FALLBACK;
+  process.env.DELIVERY_ESTIMATE_FALLBACK = "off";
   assert.equal(await route(street), undefined);
+  if (previousFallback === undefined) delete process.env.DELIVERY_ESTIMATE_FALLBACK;
+  else process.env.DELIVERY_ESTIMATE_FALLBACK = previousFallback;
   process.env.DELIVERY_DISTANCE_API_KEY = "fixture";
   for (const input of ["70820, Kuopio", "9, 70820", "Pyörönkaari, 70820", "Pyörönkaari 9",
     "Pyörönkaari 9, 70820 70100", "Pyörönkaari 9, 70820 Helsinki", "Testikatu 2, 80100, 70100 Kuopio"])
@@ -178,7 +182,44 @@ test("15 public Kuopio address fixtures use mocked road metres and approved fees
     meters = m;
     const km = await route(street + " A 12, " + postal + " Kuopio");
     assert.equal(destinations.at(-1), street + ", " + postal + " Kuopio");
-    assert.equal(km, Math.round(m / 100) / 10);
+    assert.equal(km, m / 1000);
     assert.equal(deliveryFeeFor({...settings,deliveryRules}, km, 0), fee);
   }
+});
+
+
+test("no-key restored delivery verifies public buildings locally, no network or apartment sharing", async t => {
+  const { resolveDeliveryDistanceKm: route, clearDeliveryDistanceCacheForTests: clear } = await import("../src/delivery.ts");
+  const savedKey = process.env.DELIVERY_DISTANCE_API_KEY;
+  const savedFallback = process.env.DELIVERY_ESTIMATE_FALLBACK;
+  delete process.env.DELIVERY_DISTANCE_API_KEY;
+  delete process.env.DELIVERY_ESTIMATE_FALLBACK;
+  clear();
+  t.after(() => {
+    if (savedKey === undefined) delete process.env.DELIVERY_DISTANCE_API_KEY; else process.env.DELIVERY_DISTANCE_API_KEY = savedKey;
+    if (savedFallback === undefined) delete process.env.DELIVERY_ESTIMATE_FALLBACK; else process.env.DELIVERY_ESTIMATE_FALLBACK = savedFallback;
+    clear();
+  });
+  t.mock.method(globalThis, "fetch", async () => { throw Error("No external address lookup permitted in no-key mode"); });
+  const near = await route("Pyörönkaari 9, 70820 Kuopio");
+  const city = await route("Museokatu 1, 70100 Kuopio");
+  assert.ok(near > 0 && near < 6, String(near));
+  assert.ok(city > 6 && city < 20, String(city));
+  assert.equal(await route("pyörönkaari 9 A 17, 70 820 Kuopio"), near);
+  assert.equal(await route("Jalkasenkatu 7, 70820 Kuopio, Finland"),0);
+  for (const bad of ["Testikatu 9999, 70100 Kuopio", "Pyörönkaari 9, 70100 Kuopio", "70820 Kuopio", "Pyörönkaari 9, 70820 Helsinki", "Pyörönkaari 9, 70820 70100 Kuopio", "Pyörönkaari 9, 80100 Kuopio"]) {
+    assert.equal(await route(bad), undefined, bad);
+  }
+  process.env.DELIVERY_ESTIMATE_FALLBACK = "off";
+  assert.equal(await route("Pyörönkaari 9, 70820 Kuopio"), undefined);
+});
+
+test("historical fees remain correct including just past decimal boundaries", async () => {
+  const { readFileSync } = await import("node:fs");
+  const deliveryRules = JSON.parse(readFileSync(new URL("../recovery/rules.json", import.meta.url)));
+  const config = { radiusKm: 6, deliveryFee: 0, deliveryRules };
+  for (const [km, fee] of [[6,0],[6.001,5],[8,5],[8.001,6],[10,6],[10.001,7],[13.001,8],[15.001,9],[18.001,10],[20,10]])
+    assert.equal(deliveryFeeFor(config,km,0),fee,`at ${km}`);
+  assert.equal(deliveryCoverageKm(config),20);
+  assert.ok(20.001 > deliveryCoverageKm(config));
 });
