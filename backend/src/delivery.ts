@@ -52,9 +52,37 @@ function haversineKm(a: Point, b: Point): number {
   const v = Math.sin(rad(b[0]-a[0])/2)**2 + Math.cos(rad(a[0]))*Math.cos(rad(b[0]))*Math.sin(rad(b[1]-a[1])/2)**2;
   return 6371 * 2 * Math.asin(Math.sqrt(Math.min(1, v)));
 }
+// Compatibility for historical saved addresses: punctuation/newlines around the
+// postcode and attached stair/unit labels. Never infer a postcode or street,
+// fuzzy-match a house number, or alter the original courier address.
+function registeredAddressKey(address: string, index: Map<string, Point[]>): string | undefined {
+  const direct = canonicalAddressKey(routingAddress(address));
+  if (direct && index.has(direct)) return direct;
+  const clean = address.normalize("NFC").trim().replace(/–/g, "-").replace(/[,.;\s]+/g, " ");
+  const postcode = /^(.*?)\s+(70\s?\d{3})(?: kuopio)?(?: (?:finland|suomi))?$/iu.exec(clean);
+  if (!postcode || /\b\d{5}\b/.test(postcode[1])) return undefined;
+  const prefix = postcode[1].trim();
+  const postal = postcode[2].replace(/\s/g, "");
+  const candidates = new Set<string>();
+  const add = (street: string) => {
+    const key = canonicalAddressKey(street + ", " + postal + " Kuopio");
+    if (key && index.has(key)) candidates.add(key);
+  };
+  // Exact registered building after punctuation cleanup takes precedence.
+  add(prefix);
+  if (candidates.size === 1) return [...candidates][0];
+  // Explicit stair/unit designator, including compact legacy forms (11A21).
+  const unit = /^(.+?\s+\d{1,4}(?:-\d{1,4})?[a-z]?)\s*(?:[a-z]|as)\s*\d{1,4}$/iu.exec(prefix);
+  if (unit) add(unit[1]);
+  // The registry can itself have a letter-suffixed building (11A). Treat that
+  // as a separate candidate, and reject if both interpretations exist.
+  const suffix = /^(.+?\s+\d{1,4}(?:-\d{1,4})?[a-z])\s*\d{1,4}$/iu.exec(prefix);
+  if (suffix) add(suffix[1]);
+  return candidates.size === 1 ? [...candidates][0] : undefined;
+}
 function localRoutePoints(address: string): { origin: Point; points: Point[]; key: string } | undefined {
   const index = loadAddressSnapshot();
-  const key = canonicalAddressKey(routingAddress(address));
+  const key = index ? registeredAddressKey(address, index) : undefined;
   if (!index || !key || key.length > 200) return undefined;
   const origins = index.get(canonicalAddressKey(ORIGIN)!);
   const points = index.get(key);
