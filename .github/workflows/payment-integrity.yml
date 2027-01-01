@@ -105,3 +105,6 @@ jobs:
       - name: Browser cart recovery and checkout safety
         working-directory: frontend
         run: node --experimental-strip-types scripts/test-cart-summary.mjs
+      - name: Browser delivery address autocomplete and saved-address safety
+        working-directory: frontend
+        run: node --experimental-strip-types scripts/test-saved-address.mjs

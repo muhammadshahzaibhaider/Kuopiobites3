@@ -17,16 +17,17 @@ const cart=[{key:"fixture|Medium|[]",itemId:item.id,name:item.name,variantLabel:
 let browser;
 try {
   browser=await chromium.launch({executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined});
-  const page=await browser.newPage({viewport:{width:375,height:812},reducedMotion:"reduce"});
+  const page=await browser.newPage({viewport:{width:375,height:812},hasTouch:true,isMobile:true,reducedMotion:"reduce"});
   page.setDefaultTimeout(6500);
   const writes=[], orders=[], pickups=[];
-  let minimum=15, km=5;
+  let minimum=15, km=5, suggestFail=false, addressListReads=0;
   await page.route("**/*",async route=>{
     const req=route.request(), u=new URL(req.url());
     if(u.origin!==origin)return route.abort();
     if(!u.pathname.startsWith("/api/"))return route.continue();
     const send=data=>route.fulfill({json:{data}});
     switch(u.pathname){
+      case "/api/delivery/addresses":addressListReads++;return suggestFail?route.fulfill({status:503,json:{error:"unavailable"}}):send(["Nurmitie 11, 70700 Kuopio","Nurmitie 12, 70700 Kuopio","Pyörönkaari 9, 70820 Kuopio"]);
       case "/api/settings":return send({...DEFAULT_SETTINGS,minOrder:minimum,hours:Object.fromEntries(Array.from({length:7},(_,i)=>[i,{open:"00:00",close:"23:59"}]))});
       case "/api/items":return send([item]);
       case "/api/categories":return send([{id:item.cat,title:"Pizzas",en:"Pizzas"}]);
@@ -72,6 +73,41 @@ try {
   await pay.waitFor();
   assert.ok(pickups.length>=2 && pickups.every(a=>!a));
   console.log("PASS cleared address stays empty, saved selection works, pickup quote omits delivery details");
+  await button(/🛵 Delivery/).click();
+  const search=page.getByRole("combobox",{name:"Find your delivery address"});
+  await search.fill("Nurmitie 11");
+  await page.getByRole("option",{name:"Nurmitie 11, 70700 Kuopio"}).waitFor();
+  assert.equal(await address.inputValue(),"");
+  assert.ok(await button(/Pay securely/).isDisabled());
+  await search.press("ArrowDown");
+  await search.press("Enter");
+  assert.equal(await address.inputValue(),"Nurmitie 11, 70700 Kuopio");
+  await page.getByLabel("Staircase / apartment (optional)").fill("A 12");
+  assert.equal(await address.inputValue(),"Nurmitie 11 A 12, 70700 Kuopio");
+  await pay.waitFor();
+  await page.getByLabel("Staircase / apartment (optional)").fill("A");
+  assert.ok(await button(/Pay securely/).isDisabled());
+  await page.getByLabel("Staircase / apartment (optional)").fill("12");
+  assert.equal(await address.inputValue(),"Nurmitie 11 as. 12, 70700 Kuopio");
+  await search.fill("pyoron");
+  await page.getByRole("option",{name:"Pyörönkaari 9, 70820 Kuopio"}).tap();
+  assert.equal(await address.inputValue(),"Pyörönkaari 9, 70820 Kuopio");
+  await search.fill("not-a-building");
+  await page.getByText(/No matching building/).waitFor();
+  await address.fill("Testikatu 2 A 17, 70100 Kuopio");
+  await pay.waitFor();
+  assert.equal(await address.inputValue(),"Testikatu 2 A 17, 70100 Kuopio");
+  assert.equal(addressListReads,1);
+  console.log("PASS keyboard and pointer selection, apartment field, no-match manual fallback, and one public directory fetch");
+  suggestFail=true;
+  await open();
+  await page.getByRole("combobox",{name:"Find your delivery address"}).fill("nurm");
+  await page.getByText(/Suggestions unavailable/).waitFor();
+  await address.fill(addresses[0]);
+  await pay.waitFor();
+  suggestFail=false;
+  console.log("PASS unavailable suggestions never block a manual address");
+
   for(const [count,destination] of [[6,"Testikatu 9 A 12, 70100 Kuopio"],[1,"Testikatu 2 A 17, "+"x".repeat(145)+", 70100 Kuopio"],[1,"Testikatu 2 A 17, 70100 Kuopio"]]){
     customer.addresses=addresses.slice(0,count);
     await open();

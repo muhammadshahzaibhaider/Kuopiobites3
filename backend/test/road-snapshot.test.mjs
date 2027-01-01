@@ -71,3 +71,15 @@ test("legacy punctuation and compact stair/unit forms resolve the exact public b
   assert.equal(await route(invalid),undefined,invalid);
  }
 });
+
+test("public suggestion list only includes locally routable registered building labels",async()=>{
+ const {listPublicDeliveryAddresses}=await import("../src/delivery.ts");
+ const list=listPublicDeliveryAddresses();
+ assert.equal(list.length,12253);
+ assert.equal(new Set(list).size,list.length);
+ assert.ok(list.includes("Nurmitie 11, 70700 Kuopio"));
+ assert.ok(!list.includes("Etelä-kallaveden hietasalo 102, 70100 Kuopio"));
+ assert.ok(list.every(label=>/70\d{3} Kuopio$/.test(label)));
+ for(const label of list)assert.ok(Number.isFinite(await route(label)));
+ assert.strictEqual(listPublicDeliveryAddresses(),list);
+});

@@ -179,3 +179,14 @@ test("a new quote cannot reopen an unpaid checkout at a different amount",async(
   assert.equal(response.status,400);
   assert.equal((await response.json()).error,"payment.priceChanged");
 });
+
+test("public delivery lookup has no customer info, no cookies, and is cacheable",async()=>{
+ const response=await fetch(origin+"/api/delivery/addresses",{headers:{"x-fixture-anonymous":"1"}});
+ assert.equal(response.status,200);
+ assert.match(response.headers.get("cache-control"),/^public,/);
+ assert.equal(response.headers.get("set-cookie"),null);
+ const {data}=await response.json();
+ assert.ok(data.includes("Nurmitie 11, 70700 Kuopio"));
+ assert.ok(data.every(address=>typeof address==="string"&&/70\d{3} Kuopio$/.test(address)));
+ assert.ok(!data.includes("Private fixture address"));
+});

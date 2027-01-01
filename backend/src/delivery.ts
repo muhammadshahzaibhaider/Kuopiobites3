@@ -145,6 +145,19 @@ function offlineRoadKm(address: string): number | undefined {
   if (distances.some(d => d === null || d === undefined)) return undefined;
   return Math.max(...distances as number[]) / 1000;
 }
+// Public, anonymous building labels only. No user profiles, apartment data,
+ // coordinates, or customer searches are included. A quote remains authoritative.
+let publicDeliveryAddresses: string[] | undefined;
+export function listPublicDeliveryAddresses(): readonly string[] {
+  if (publicDeliveryAddresses) return publicDeliveryAddresses;
+  const index = loadAddressSnapshot();
+  if (!index || !loadRoadDistanceSnapshot()) return [];
+  publicDeliveryAddresses = [...index.keys()]
+    .filter(key => offlineRoadKm(key) !== undefined)
+    .map(key => key.replace(/^\p{L}/u, letter => letter.toLocaleUpperCase("fi-FI")).replace(/ kuopio$/, " Kuopio"))
+    .sort((a,b) => a.localeCompare(b,"fi",{numeric:true}));
+  return publicDeliveryAddresses;
+}
 // Match the storefront postcode format. Keep the saved courier address unchanged.
 export function routingAddress(address: string): string {
   const trimmed = address.trim();
