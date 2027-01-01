@@ -178,7 +178,59 @@ test("15 public Kuopio address fixtures use mocked road metres and approved fees
     meters = m;
     const km = await route(street + " A 12, " + postal + " Kuopio");
     assert.equal(destinations.at(-1), street + ", " + postal + " Kuopio");
-    assert.equal(km, Math.round(m / 100) / 10);
+    assert.equal(km, m / 1000);
     assert.equal(deliveryFeeFor({...settings,deliveryRules}, km, 0), fee);
   }
+});
+
+
+test("verified raw road distance crosses fee and coverage boundaries without rounding inward", async () => {
+  const { readFileSync } = await import("node:fs");
+  const deliveryRules = JSON.parse(readFileSync(new URL("../recovery/rules.json", import.meta.url)));
+  const config = { radiusKm: 6, deliveryFee: 0, deliveryRules };
+  assert.equal(deliveryFeeFor(config, 6, 0), 0);
+  assert.equal(deliveryFeeFor(config, 6.001, 0), 5);
+  assert.equal(deliveryFeeFor(config, 8.001, 0), 6);
+  assert.equal(deliveryFeeFor(config, 19.999, 0), 10);
+  assert.equal(deliveryCoverageKm(config), 20);
+  assert.ok(20.001 > deliveryCoverageKm(config));
+});
+
+test("modern routing verifies building components, strips apartment, and returns real route metres", async t => {
+  const { resolveDeliveryDistanceKm: route, clearDeliveryDistanceCacheForTests: clear } = await import("../src/delivery.ts");
+  const saved = process.env.DELIVERY_ROUTES_API_KEY;
+  process.env.DELIVERY_ROUTES_API_KEY = "mock-only";
+  clear();
+  t.after(() => { if (saved === undefined) delete process.env.DELIVERY_ROUTES_API_KEY; else process.env.DELIVERY_ROUTES_API_KEY = saved; clear(); });
+  let resultKind = "valid", calls = 0, routeCalls = 0;
+  const makeComponent = (types, long_name, short_name = long_name) => ({ types: [types], long_name, short_name });
+  t.mock.method(globalThis, "fetch", async (url, opts) => {
+    if (String(url).includes("computeRoutes")) {
+      routeCalls++;
+      const body = JSON.parse(opts.body);
+      assert.equal(body.origin.placeId, "origin-id");
+      assert.equal(body.destination.placeId, "destination-id");
+      assert.equal(body.travelMode, "DRIVE");
+      if (resultKind === "route-failure") return { ok: false };
+      return Response.json({ routes: [{ distanceMeters: 6040 }] });
+    }
+    calls++;
+    const dest = !url.searchParams.get("address").startsWith("Jalkasenkatu");
+    assert.ok(!url.searchParams.get("address").includes(" A 17"));
+    const data = { place_id: dest ? "destination-id" : "origin-id", types: ["street_address"],
+      partial_match: dest && resultKind === "partial", geometry: { location_type: dest && resultKind === "centroid" ? "APPROXIMATE" : "ROOFTOP" },
+      address_components: [makeComponent("route", dest ? "Testikatu" : "Jalkasenkatu"), makeComponent("street_number", dest ? (resultKind === "wrong" ? "3" : "2") : "7"), makeComponent("postal_code", dest ? "70100" : "70820"), makeComponent("locality", "Kuopio"), makeComponent("country", "Suomi", "FI")] };
+    return Response.json({ status: "OK", results: [data] });
+  });
+  assert.equal(await route("Testikatu 2 A 17, 70 100 Kuopio"), 6.04);
+  assert.equal(calls, 2);
+  assert.equal(routeCalls, 1);
+  for (const kind of ["partial", "centroid", "wrong"]) {
+    resultKind = kind; clear();
+    assert.equal(await route("Testikatu 2, 70100 Kuopio"), undefined);
+    assert.equal(routeCalls, 1);
+  }
+  resultKind = "route-failure"; clear();
+  assert.equal(await route("Testikatu 2, 70100 Kuopio"), undefined);
+  assert.equal(routeCalls, 2);
 });
