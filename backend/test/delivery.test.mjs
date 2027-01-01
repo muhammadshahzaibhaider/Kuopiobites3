@@ -125,10 +125,13 @@ test("only verified road distances can qualify for delivery", async t => {
   });
   delete process.env.DELIVERY_DISTANCE_API_KEY;
   const previousFallback = process.env.DELIVERY_ESTIMATE_FALLBACK;
+  const previousRoad = process.env.DELIVERY_ROAD_SNAPSHOT;
+  process.env.DELIVERY_ROAD_SNAPSHOT = "off";
   process.env.DELIVERY_ESTIMATE_FALLBACK = "off";
   assert.equal(await route(street), undefined);
   if (previousFallback === undefined) delete process.env.DELIVERY_ESTIMATE_FALLBACK;
   else process.env.DELIVERY_ESTIMATE_FALLBACK = previousFallback;
+  if (previousRoad === undefined) delete process.env.DELIVERY_ROAD_SNAPSHOT; else process.env.DELIVERY_ROAD_SNAPSHOT = previousRoad;
   process.env.DELIVERY_DISTANCE_API_KEY = "fixture";
   for (const input of ["70820, Kuopio", "9, 70820", "Pyörönkaari, 70820", "Pyörönkaari 9",
     "Pyörönkaari 9, 70820 70100", "Pyörönkaari 9, 70820 Helsinki", "Testikatu 2, 80100, 70100 Kuopio"])
@@ -192,12 +195,15 @@ test("no-key restored delivery verifies public buildings locally, no network or 
   const { resolveDeliveryDistanceKm: route, clearDeliveryDistanceCacheForTests: clear } = await import("../src/delivery.ts");
   const savedKey = process.env.DELIVERY_DISTANCE_API_KEY;
   const savedFallback = process.env.DELIVERY_ESTIMATE_FALLBACK;
+  const savedRoad = process.env.DELIVERY_ROAD_SNAPSHOT;
+  process.env.DELIVERY_ROAD_SNAPSHOT = "off";
   delete process.env.DELIVERY_DISTANCE_API_KEY;
   delete process.env.DELIVERY_ESTIMATE_FALLBACK;
   clear();
   t.after(() => {
     if (savedKey === undefined) delete process.env.DELIVERY_DISTANCE_API_KEY; else process.env.DELIVERY_DISTANCE_API_KEY = savedKey;
     if (savedFallback === undefined) delete process.env.DELIVERY_ESTIMATE_FALLBACK; else process.env.DELIVERY_ESTIMATE_FALLBACK = savedFallback;
+    if (savedRoad === undefined) delete process.env.DELIVERY_ROAD_SNAPSHOT; else process.env.DELIVERY_ROAD_SNAPSHOT = savedRoad;
     clear();
   });
   t.mock.method(globalThis, "fetch", async () => { throw Error("No external address lookup permitted in no-key mode"); });
