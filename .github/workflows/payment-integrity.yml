@@ -108,3 +108,6 @@ jobs:
       - name: Browser delivery address autocomplete and saved-address safety
         working-directory: frontend
         run: node --experimental-strip-types scripts/test-saved-address.mjs
+      - name: Browser walk-in stamp ordering and pagination
+        working-directory: frontend
+        run: node --experimental-strip-types scripts/test-walkin-stamp-order.mjs

@@ -60,3 +60,17 @@ test("an explicit not-ready reward state survives normalization above seven stam
  const { normalizeStreakState } = await import("../src/streak.ts");
  assert.equal(normalizeStreakState({ count: 8, rewardReady: false }).rewardReady, false);
 });
+
+test("walk-in decisions preserve real server timestamps without fabricating historical times", () => {
+  const base = {userId:"u",createdAt:5,name:"Fixture"};
+  const rows = normalizeWalkInClaims([
+    {...base,id:"legacy",status:"approved"},
+    {...base,id:"approved",status:"approved",decidedAt:15.125},
+    {...base,id:"pending",status:"pending",decidedAt:99},
+    {...base,id:"malformed",status:"rejected",decidedAt:"invalid"},
+  ]);
+  assert.equal(rows[0].decidedAt,undefined);
+  assert.equal(rows[1].decidedAt,15.125);
+  assert.equal(rows[2].decidedAt,undefined);
+  assert.equal(rows[3].decidedAt,undefined);
+});

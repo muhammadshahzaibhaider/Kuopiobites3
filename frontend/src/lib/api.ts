@@ -91,7 +91,7 @@ export const apiSubmitWalkInStreak = (note?: string) =>
   api<{ id: string; status: "pending" }>("/api/account/streak/claim", { method: "POST", body: { note } });
 export type WalkInStreakClaim = {
   id: string; userId: string; name: string; email: string; note: string;
-  createdAt: number; status: "pending" | "approved" | "rejected";
+  createdAt: number; decidedAt?: number; status: "pending" | "approved" | "rejected";
 };
 export const apiListWalkInStreaks = () => api<WalkInStreakClaim[]>("/api/admin/streak-claims", { staff: true });
 export const apiCreateWalkInStreakForCustomer = (id: string) =>

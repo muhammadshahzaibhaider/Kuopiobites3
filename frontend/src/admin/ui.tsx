@@ -188,7 +188,7 @@ export interface Col<T> {
   hideMd?: boolean;
 }
 export function DataTable<T>({
-  rows, cols, id, search, selectable, bulk, rowMenu, onRow, pageSizeDefault = 12, loading, empty, serverSort,
+  rows, cols, id, search, selectable, bulk, rowMenu, onRow, pageSizeDefault = 12, loading, empty, serverSort, resetOrderOn,
 }: {
   rows: T[];
   cols: Col<T>[];
@@ -203,6 +203,8 @@ export function DataTable<T>({
   empty?: React.ReactNode;
   /** Rows already belong to one server page. The caller owns search and pagination. */
   serverSort?: { key: string; dir: 1 | -1; change: (key: string) => void };
+  /** Reset to the caller’s default ordering and first page after an explicit action. */
+  resetOrderOn?: number;
 }) {
   const [q, setQ] = useState("");
   const [sortKey, setSortKey] = useState<string | null>(null);
@@ -248,6 +250,10 @@ export function DataTable<T>({
   }, [rows, q, sortKey, dir, cols, search]);
 
   useEffect(() => setPage(0), [q, rows.length, pageSize]);
+  useEffect(() => {
+    if (resetOrderOn === undefined) return;
+    setSortKey(null); setDir(1); setPage(0);
+  }, [resetOrderOn]);
   const pages = Math.max(1, Math.ceil(filtered.length / pageSize));
   const pageRows = serverSort ? filtered : filtered.slice(page * pageSize, page * pageSize + pageSize);
   const shown = Math.min(filtered.length, (page + 1) * pageSize);
