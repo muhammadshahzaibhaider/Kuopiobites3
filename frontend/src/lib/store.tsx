@@ -103,7 +103,7 @@ interface ShopCtx {
   serverPricing: {
     requestKey: string;
     total: number; subtotal: number; deliveryFee: number; vat: number;
-    deliveryDistanceKm?: number; weightKg?: number;
+    deliveryDistanceKm?: number; deliveryDistanceSource?: "osrm" | "google" | "estimated"; weightKg?: number;
     discount?: { title: string; amount: number; offerId?: string; freeDelivery?: boolean };
     /** cart line key → the part of `discount.amount` that belongs to that line */
     lineDiscounts: Record<string, number>;
@@ -816,7 +816,7 @@ export function ShopProvider({ children }: { children: React.ReactNode }) {
       }
       setQuoted({
         total: p.total, subtotal: p.subtotal, deliveryFee: p.deliveryFee, vat: p.vat,
-        deliveryDistanceKm: p.deliveryDistanceKm, weightKg: p.weightKg, discount: p.discount,
+        deliveryDistanceKm: p.deliveryDistanceKm, deliveryDistanceSource: p.deliveryDistanceSource, weightKg: p.weightKg, discount: p.discount,
         lineDiscounts: p.lineDiscounts ?? {}, invalidCount: Math.max(p.invalidCount, Object.keys(lineErrors).length), lineErrors,
         cartSig: sig, requestKey: sig,
       });
