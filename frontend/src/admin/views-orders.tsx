@@ -82,6 +82,12 @@ export function DashboardView({ go }: { go: (v: string) => void }) {
     apiOrderHistory(`mode=history&today=1&sort=created_at&direction=desc&page=${todayPage}&limit=${pageSize}`)
       .then(value => {
         if (!active) return;
+        // Do not render a malformed/history outage response as an empty or
+        // fabricated order list; keep last known good data and mark the error.
+        if (!value || !Array.isArray(value.orders) || !Number.isSafeInteger(value.total) || value.total < 0 ||
+            !value.orders.every(row => row && typeof row.id === "string" && Number.isFinite(row.createdAt) &&
+              Number.isFinite(row.total) && (row.type === "delivery" || row.type === "pickup")))
+          throw new Error("Invalid today-order history response");
         const maxPage = Math.max(1, Math.ceil(value.total / pageSize));
         if (todayPage > maxPage) { setTodayPage(maxPage); return; }
         setTodayRecords({ key: todayKey, orders: value.orders, total: value.total, updatedAt: Date.now() });

@@ -34,7 +34,7 @@ try {
   let status = "placed", estimateCalls = 0, settingsPatch, signouts = 0;
   let ordersUnavailable = false, deniedPath = "";
   let orderReads = 0, reservationReads = 0;
-  let accountReads = 0, failOnce = false;
+  let accountReads = 0, failOnce = false, malformedTodayHistory = false;
   let queue = [ticket];
   let settings = { ...DEFAULT_SETTINGS, deliveryEnabled: true, paused: false };
   await context.route("**/*", async (route) => {
@@ -84,6 +84,7 @@ try {
     if (path === "/api/orders/history") {
       let orders = queue.map((row) => row === ticket ? { ...row, status } : row);
       if (url.searchParams.get("today") === "1") {
+        if (malformedTodayHistory) return send([]);
         assert.equal(req.headers()["x-session-scope"], "staff");
         const day = ts => new Intl.DateTimeFormat("en-CA", {timeZone:"Europe/Helsinki"}).format(ts);
         orders = orders.filter(row => day(row.createdAt) === day(Date.now()) && ["paid","refunded"].includes(row.paymentStatus));
@@ -260,6 +261,13 @@ try {
   assert.equal(await todaysList.getByRole("button").count(),1);
   await page.getByRole("button",{name:"Previous",exact:true}).click();
   await todaysList.getByRole("button",{name:/KB-browser.*completed/i}).waitFor();
+  malformedTodayHistory = true;
+  await page.getByRole("button",{name:"Refresh totals",exact:true}).click();
+  await page.getByText(/Today's orders could not be refreshed/).waitFor();
+  assert.equal(await todaysList.getByText("KB-browser",{exact:true}).count(),1);
+  malformedTodayHistory = false;
+  await page.getByRole("button",{name:"Refresh totals",exact:true}).click();
+  await page.getByText(/Today's orders could not be refreshed/).waitFor({state:"hidden"});
   await page.setViewportSize({width:390,height:844});
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   await page.setViewportSize({width:1280,height:900});
