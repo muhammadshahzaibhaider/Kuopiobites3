@@ -1,9 +1,65 @@
 import { createHash } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { gunzipSync } from "node:zlib";
 import type { CartLine, DeliveryRule, MenuItem, Settings } from "./lib/types";
 
 const DISTANCE_CACHE_TTL_MS = 10 * 60_000;
 const distanceCache = new Map<string, { expiresAt: number; km: number | null }>();
 const ORIGIN = "Jalkasenkatu 7, 70820 Kuopio, Finland";
+// Restored no-key compatibility: use only publicly registered building coordinates, never a
+// postcode centroid or remote customer-address geocoder. Old delivery policy estimated
+// road km as 1.3 × straight-line distance. This remains an estimate, not a driving route.
+const DRIVING_FACTOR = 1.3;
+type Point = [number, number];
+type AddressSnapshot = { source: string; addresses: Record<string, Point[]> };
+let addressSnapshot: Map<string, Point[]> | undefined;
+function canonicalAddressKey(value: string): string | undefined {
+  const text = value.normalize("NFC").trim().replace(/–/g, "-").replace(/\s+/g, " ");
+  const match = /^(.+?)\s*,?\s+(70\d{3})(?: kuopio)?(?:,? (?:finland|suomi))?$/iu.exec(text);
+  if (!match) return undefined;
+  const street = match[1].trim().replace(/,+$/, "").trim();
+  if (/\b\d{5}\b/.test(street) || !/\p{L}/u.test(street) || !/\d(?:-\d+)?\s*[a-z]?$/iu.test(street)) return undefined;
+  return street.replace(/(\d)\s+([a-z])$/iu, "$1$2").toLocaleLowerCase("fi-FI") + ", " + match[2] + " kuopio";
+}
+function loadAddressSnapshot(): Map<string, Point[]> | undefined {
+  if (addressSnapshot) return addressSnapshot;
+  try {
+    const fileName = "kuopio-public-addresses.json.gz";
+    const candidates = [typeof __dirname !== "undefined" ? resolve(__dirname, "../data", fileName) : "", resolve(process.cwd(), "data", fileName), resolve(process.cwd(), "backend/data", fileName)];
+    const snapshotFile = candidates.find(p => p && existsSync(p));
+    if (!snapshotFile) return undefined;
+    const data = JSON.parse(gunzipSync(readFileSync(snapshotFile)).toString("utf8")) as AddressSnapshot;
+    const index = new Map<string, Point[]>();
+    for (const [key, points] of Object.entries(data.addresses)) {
+      const normalized = canonicalAddressKey(key);
+      if (!normalized || !Array.isArray(points)) continue;
+      const verified = points.filter(p => Array.isArray(p) && p.length === 2 && Number.isFinite(p[0]) && Number.isFinite(p[1]) && p[0] >= 62.65 && p[0] <= 63.03 && p[1] >= 27.30 && p[1] <= 28.00);
+      if (verified.length) index.set(normalized, [...(index.get(normalized) ?? []), ...verified]);
+    }
+    if (!index.has(canonicalAddressKey(ORIGIN)!) || index.size < 1000) return undefined;
+    addressSnapshot = index;
+    return index;
+  } catch { return undefined; }
+}
+function haversineKm(a: Point, b: Point): number {
+  const rad = (x: number) => x * Math.PI / 180;
+  const v = Math.sin(rad(b[0]-a[0])/2)**2 + Math.cos(rad(a[0]))*Math.cos(rad(b[0]))*Math.sin(rad(b[1]-a[1])/2)**2;
+  return 6371 * 2 * Math.asin(Math.sqrt(Math.min(1, v)));
+}
+function localEstimatedKm(address: string): number | undefined {
+  const index = loadAddressSnapshot();
+  const key = canonicalAddressKey(routingAddress(address));
+  if (!index || !key || key.length > 200) return undefined;
+  const origins = index.get(canonicalAddressKey(ORIGIN)!);
+  const points = index.get(key);
+  if (!origins || origins.length !== 1 || !points?.length || points.length > 50) return undefined;
+  // A registry may list adjacent buildings at one address. Accept a single cluster;
+  // reject conflicting far-apart coordinates rather than guessing the destination.
+  if (points.some(p => points.some(q => haversineKm(p,q) > 0.50))) return undefined;
+  const estimate = Math.max(...points.map(p => haversineKm(origins[0], p))) * DRIVING_FACTOR;
+  return Math.ceil(estimate * 1000) / 1000;
+}
 // Match the storefront postcode format. Keep the saved courier address unchanged.
 export function routingAddress(address: string): string {
   const trimmed = address.trim();
@@ -27,9 +83,10 @@ function building(value: unknown): string | undefined {
 
 export async function resolveDeliveryDistanceKm(address: string | undefined): Promise<number | undefined> {
   if (!address || address.length > 200) return undefined;
-  const normalized = building(routingAddress(address));
   const googleKey = process.env.DELIVERY_DISTANCE_API_KEY?.trim();
-  if (!normalized || !googleKey) return undefined;
+  if (!googleKey) return process.env.DELIVERY_ESTIMATE_FALLBACK === "off" ? undefined : localEstimatedKm(address);
+  const normalized = building(routingAddress(address));
+  if (!normalized) return undefined;
 
   const cacheKey = createHash("sha256").update(normalized.toLocaleLowerCase("fi-FI")).digest("hex");
   const cached = distanceCache.get(cacheKey);
@@ -70,9 +127,7 @@ async function googleDrivingKm(address: string, key: string): Promise<number | u
     const meters = json.rows?.[0]?.elements?.[0]?.distance?.value;
     const status = json.rows?.[0]?.elements?.[0]?.status;
     if (json.status !== "OK" || status !== "OK" || !Number.isSafeInteger(meters) || (meters as number) < 0) return undefined;
-    // Never round an out-of-area route back inside the approved 20 km limit.
-    if ((meters as number) > 20000) return (meters as number) / 1000;
-    return Math.round((meters as number) / 100) / 10;
+    return (meters as number) / 1000;
   } catch {
     return undefined;
   }
@@ -97,7 +152,10 @@ export function matchesDeliveryRule(rule: DeliveryRule, distanceKm: number | und
 }
 
 export function deliveryFeeFor(settings: Settings, distanceKm: number | undefined, weightKg: number): number {
-  const matching = settings.deliveryRules.find((rule) => matchesDeliveryRule(rule, distanceKm, weightKg));
+  // Existing fee bands are configured in tenths; compare raw km for coverage,
+  // but bill in the next tenth when crossing a band boundary (e.g. 6.001 -> 6.1).
+  const billableDistance = distanceKm === undefined ? undefined : Math.ceil(Math.round(distanceKm * 1000) / 100) / 10;
+  const matching = settings.deliveryRules.find((rule) => matchesDeliveryRule(rule, billableDistance, weightKg));
   return matching?.fee ?? settings.deliveryFee;
 }
 

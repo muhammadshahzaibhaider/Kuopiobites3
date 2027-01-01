@@ -321,7 +321,8 @@ export default function OrderPage() {
                     </p>
                   )}
                   {validDistance && (
-                    <p className="text-xs font-bold text-cherry/60">{t("order.drivingDistance")}: {distance.toFixed(1)} km</p>
+                    <div><p className="text-xs font-bold text-cherry/60">{t("order.drivingDistance")}: {distance === Math.round(distance * 10) / 10 ? distance.toFixed(1) : Number(distance.toFixed(3))} km</p>
+                    <a className="text-xs text-cherry/60 underline" href="https://ryhti.syke.fi/en/front-page/services/" target="_blank" rel="noreferrer">Ryhti / Syke (CC BY 4.0)</a></div>
                   )}
                   {tooFar && <p className="text-xs font-black text-cherry-bright">{t("order.deliveryRadius")}</p>}
                   {!minOk && (

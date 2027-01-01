@@ -54,3 +54,31 @@ test('delivery quote and order validation agree on prices, cutoff, outage and pi
   await assert.rejects(validateOrder(s,{type:'delivery',lines,address:'Testikatu '+n+' A 17, 70100 Kuopio'}),reason);
  assert.equal((await validateOrder(s,{type:'pickup',lines})).total,22);
 });
+
+test('restored no-key checkout verifies public building, pricing, rejection and pickup consistently', async t=>{
+ const prevKey=process.env.DELIVERY_DISTANCE_API_KEY;
+ const prevFallback=process.env.DELIVERY_ESTIMATE_FALLBACK;
+ delete process.env.DELIVERY_DISTANCE_API_KEY;
+ delete process.env.DELIVERY_ESTIMATE_FALLBACK;
+ t.after(()=>{ if(prevKey===undefined)delete process.env.DELIVERY_DISTANCE_API_KEY;else process.env.DELIVERY_DISTANCE_API_KEY=prevKey;
+  if(prevFallback===undefined)delete process.env.DELIVERY_ESTIMATE_FALLBACK;else process.env.DELIVERY_ESTIMATE_FALLBACK=prevFallback; });
+ Object.assign(process.env,{SUPABASE_URL:'http://127.0.0.1:1',SUPABASE_SERVICE_ROLE_KEY:'fixture'});
+ const row={id:item.id,category_id:item.cat,name_fi:"Margareta (tupla juusto)",price_med:10.5,price_perhe:20,mods:item.mods,lead_time_hours:null};
+ t.mock.method(globalThis,'fetch',async req=>{
+  const url=new URL(req.url??req);
+  if(url.pathname==='/rest/v1/menu_items')return Response.json([row]);
+  throw Error('Unexpected remote request in offline address mode');
+ });
+ const {priceLines,validateOrder}=await import('../src/logic.ts');
+ const lines=[{key:'pizza',itemId:item.id,variantLabel:'Perhe',qty:1,options:[],unitPrice:1,
+  pizza:{sizeLabel:'Perhe',included:[],extras:[{label:'salami',count:1}]}}];
+ for(const [address,fee] of [['Pyörönkaari 9 A 17, 70820 Kuopio',0],['Savilahdentie 10, 70700 Kuopio',5],['Museokatu 1, 70100 Kuopio',6],['Päivärannantie 18, 70420 Kuopio',8]]){
+  const quote=await priceLines(s,lines,'delivery','en',undefined,[item],address);
+  const final=await validateOrder(s,{type:'delivery',lines,address});
+  assert.equal(quote.deliveryFee,fee,address); assert.equal(final.deliveryFee,fee,address);
+  assert.equal(final.total,22+fee); assert.equal(quote.total,final.total);
+ }
+ await assert.rejects(validateOrder(s,{type:'delivery',lines,address:'Imaginary Road 999, 70100 Kuopio'}),/deliveryUnverified/);
+ await assert.rejects(validateOrder({...s,deliveryRules:[],radiusKm:6},{type:'delivery',lines,address:'Museokatu 1, 70100 Kuopio'}),/deliveryRadius/);
+ assert.equal((await validateOrder(s,{type:'pickup',lines})).total,22);
+});
