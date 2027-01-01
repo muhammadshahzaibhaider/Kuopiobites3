@@ -55,7 +55,7 @@ test('delivery quote and order validation agree on prices, cutoff, outage and pi
  assert.equal((await validateOrder(s,{type:'pickup',lines})).total,22);
 });
 
-test('restored no-key checkout verifies public building, pricing, rejection and pickup consistently', async t=>{
+test('offline OSRM checkout verifies public building, pricing, rejection and pickup consistently', async t=>{
  const prevKey=process.env.DELIVERY_DISTANCE_API_KEY;
  const prevFallback=process.env.DELIVERY_ESTIMATE_FALLBACK;
  delete process.env.DELIVERY_DISTANCE_API_KEY;
@@ -72,10 +72,11 @@ test('restored no-key checkout verifies public building, pricing, rejection and 
  const {priceLines,validateOrder}=await import('../src/logic.ts');
  const lines=[{key:'pizza',itemId:item.id,variantLabel:'Perhe',qty:1,options:[],unitPrice:1,
   pizza:{sizeLabel:'Perhe',included:[],extras:[{label:'salami',count:1}]}}];
- for(const [address,fee] of [['Pyörönkaari 9 A 17, 70820 Kuopio',0],['Savilahdentie 10, 70700 Kuopio',5],['Museokatu 1, 70100 Kuopio',6],['Päivärannantie 18, 70420 Kuopio',8]]){
+ for(const [address,fee] of [['Nurmitie 11 D 21, 70700 Kuopio',6],['Pyörönkaari 9 A 17, 70820 Kuopio',0],['Savilahdentie 10, 70700 Kuopio',5],['Museokatu 1, 70100 Kuopio',7],['Päivärannantie 18, 70420 Kuopio',8]]){
   const quote=await priceLines(s,lines,'delivery','en',undefined,[item],address);
   const final=await validateOrder(s,{type:'delivery',lines,address});
   assert.equal(quote.deliveryFee,fee,address); assert.equal(final.deliveryFee,fee,address);
+  assert.equal(quote.deliveryDistanceSource,"osrm-snapshot"); assert.equal(final.deliveryDistanceKm,quote.deliveryDistanceKm);
   assert.equal(final.total,22+fee); assert.equal(quote.total,final.total);
  }
  await assert.rejects(validateOrder(s,{type:'delivery',lines,address:'Imaginary Road 999, 70100 Kuopio'}),/deliveryUnverified/);
