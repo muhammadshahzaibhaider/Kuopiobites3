@@ -268,6 +268,10 @@ try {
   await dashboardNav.hover();
   await dashboardNav.getByRole("button",{name:"Live Queue",exact:true}).click();
   await page.getByRole("heading",{name:"Live Queue",exact:true}).waitFor();
+  // Restore the collapsed sidebar before the existing table-interaction tests.
+  // The desktop sidebar intentionally expands over the first table column.
+  await page.mouse.move(1000,250);
+  await page.waitForFunction(()=>document.querySelector('aside[aria-label="Admin navigation"]').getBoundingClientRect().width < 100);
 
 
   const old = { ...ticket, id: "KB-old", createdAt: Date.now() - 5 * 86400000, status: "cancelled" };
