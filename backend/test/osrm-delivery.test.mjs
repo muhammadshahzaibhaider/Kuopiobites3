@@ -14,7 +14,7 @@ const publicAddress="Nurmitie 11, 70700 Kuopio";
 const apartment="Nurmitie 11 D 21 70700";
 const base="https://routing-private.test";
 function setup(t) {
-  const keys=["DELIVERY_OSRM_URL","DELIVERY_DISTANCE_API_KEY","DELIVERY_ESTIMATE_FALLBACK"];
+  const keys=["DELIVERY_OSRM_URL","DELIVERY_DISTANCE_API_KEY","DELIVERY_ESTIMATE_FALLBACK","DELIVERY_ROAD_SNAPSHOT"];
   const saved=Object.fromEntries(keys.map(k=>[k, process.env[k]]));
   process.env.DELIVERY_OSRM_URL=base;
   delete process.env.DELIVERY_DISTANCE_API_KEY;
@@ -72,6 +72,7 @@ test("route failures never revert to estimate or call public demo",async t=>{
   clear();assert.equal(await route(apartment),undefined);
   assert.equal(calls,before);
   delete process.env.DELIVERY_OSRM_URL;
+  process.env.DELIVERY_ROAD_SNAPSHOT="off";
   delete process.env.DELIVERY_ESTIMATE_FALLBACK;
   assert.ok((await route(apartment))<6);
   assert.equal(deliveryDistanceSource(),"estimated");
