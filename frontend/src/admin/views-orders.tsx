@@ -20,7 +20,7 @@ const HISTORY_SORT_COLUMNS: Record<string, string> = {
 
 /* ══ DASHBOARD ══ */
 export function DashboardView({ go }: { go: (v: string) => void }) {
-  const { orders, orderStatus, settings, saveSettings, logAudit, toast, staffRole } = useShop();
+  const { orders, orderStatus, settings, saveSettings, logAudit, toast, staffRole, kitchenOrderRead } = useShop();
   const { t } = useLang();
   const [range, setRange] = useState<7 | 30>(7);
   const [savingDelivery, setSavingDelivery] = useState(false);
@@ -48,6 +48,27 @@ export function DashboardView({ go }: { go: (v: string) => void }) {
       setSummaryRefresh(value => value + 1);
     }
   }, [ticketRevision]);
+  // A ticket may be seen by today's history before the active-order poll, then
+  // complete between polls. No change in the active feed's ID list would occur.
+  // Reconcile a missing/changed paid open ticket once after a newer successful
+  // kitchen snapshot, without fetching history on every unchanged poll.
+  const activeStatuses = ["placed", "accepted", "preparing", "ready"];
+  const liveStatus = new Map(orders.map(o => [o.id, orderStatus(o)]));
+  const mismatch = currentToday?.orders
+    .filter(o => !o.refunded && o.paymentStatus === "paid" && activeStatuses.includes(orderStatus(o)) &&
+      liveStatus.get(o.id) !== orderStatus(o))
+    .map(o => `${o.id}:${orderStatus(o)}:${liveStatus.get(o.id) ?? "missing"}`).sort().join("|") ?? "";
+  const reconciledMismatch = useRef("");
+  useEffect(() => {
+    if (!mismatch) { reconciledMismatch.current = ""; return; }
+    if (!currentToday || kitchenOrderRead.failed || kitchenOrderRead.lastSuccess === null ||
+        kitchenOrderRead.lastSuccess <= currentToday.updatedAt) return;
+    const signature = todayKey + ":" + mismatch;
+    if (signature !== reconciledMismatch.current) {
+      reconciledMismatch.current = signature;
+      setSummaryRefresh(value => value + 1);
+    }
+  }, [mismatch, todayKey, currentToday, kitchenOrderRead.lastSuccess, kitchenOrderRead.failed]);
   useEffect(() => { setTodayPage(1); }, [today]);
   useEffect(() => {
     const refreshVisible = () => { if (document.visibilityState === "visible") setSummaryRefresh(value => value + 1); };
@@ -95,8 +116,6 @@ export function DashboardView({ go }: { go: (v: string) => void }) {
   const top = useMemo((): [string, number][] => (report?.items ?? []).slice(0, 5).map((item) => [item.name, item.quantity]), [report]);
   const liveTotals = summaryUpdated?.day === today ? totals : null;
   const revenueToday = liveTotals?.revenueToday;
-
-
 
   if (!ready) return <SkeletonRows n={8} />;
   return (
