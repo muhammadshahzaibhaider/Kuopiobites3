@@ -103,7 +103,7 @@ interface ShopCtx {
   serverPricing: {
     requestKey: string;
     total: number; subtotal: number; deliveryFee: number; vat: number;
-    deliveryDistanceKm?: number; deliveryDistanceSource?: "osrm" | "google" | "estimated"; weightKg?: number;
+    deliveryDistanceKm?: number; deliveryDistanceSource?: "osrm" | "osrm-snapshot" | "google" | "estimated"; weightKg?: number;
     discount?: { title: string; amount: number; offerId?: string; freeDelivery?: boolean };
     /** cart line key → the part of `discount.amount` that belongs to that line */
     lineDiscounts: Record<string, number>;
